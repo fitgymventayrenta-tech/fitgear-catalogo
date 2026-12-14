@@ -3,70 +3,207 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="description" content="Explora máquinas profesionales de gimnasio en FitGear Venta y Renta. Consulta disponibilidad y solicita una cotización de uno o varios equipos.">
-  <title>FitGear | Máquinas para tu gimnasio</title>
-  <link rel="stylesheet" href="./css/style.css?v=24">
-  <script type="module" src="./js/app.js?v=23"></script>
+  <meta name="description" content="Equipa tu gimnasio con maquinaria de calidad comercial en FitGear Venta y Renta. Explora inventario disponible, preventas exclusivas y solicita tu cotización personalizada.">
+  <title>FitGear | Maquinaria comercial para tu gimnasio</title>
+  <link rel="stylesheet" href="./css/style.css?v=36">
+  <script type="module" src="./js/catalogo.js?v=37"></script>
 </head>
-<body>
-  <a class="saltar-contenido" href="#buscar-producto">Ir a los equipos</a>
+<body class="catalogo-dark-studio">
+  <a class="saltar-contenido" href="#catalogo">Ir al catálogo de equipos</a>
+
+  <header class="barra-superior" role="banner">
+    <div class="contenedor barra-superior-contenido">
+      <a href="#inicio" class="marca-enlace" aria-label="FitGear Venta y Renta — Inicio">
+        <span class="marca-logo-placa">
+          <img src="./Logo%20Fit%20Gear.png" alt="FitGear Venta y Renta" width="286" height="102">
+        </span>
+      </a>
+
+      <nav class="nav-principal" aria-label="Navegación principal">
+        <a href="#catalogo">Catálogo</a>
+        <a href="#contacto">Contacto</a>
+      </nav>
+
+      <div class="barra-acciones">
+        <button id="nav-cotizacion" type="button" class="boton-nav-cotizacion" aria-label="Abrir mi cotización de equipos">
+          <span class="nav-cot-texto">Cotizar</span>
+          <span id="nav-contador" class="nav-cot-insignia">0</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
   <main>
     <section class="hero" id="inicio" aria-labelledby="titulo-inicio">
-      <div class="contenedor hero-contenido">
-        <span class="etiqueta">FITGEAR · VENTA Y RENTA</span>
-        <h1 id="titulo-inicio">Equipa tu gimnasio con lo mejor</h1>
-        <p>Máquinas profesionales para tu gimnasio. Explora equipos y consulta opciones de compra, renta y preventa.</p>
-        <span class="hero-nota">Cotiza sin crear una cuenta ni realizar pagos en línea.</span>
+      <div class="contenedor">
+        <h1 id="titulo-inicio">Equipa tu gimnasio con maquinaria de <span class="texto-dorado">calidad comercial</span></h1>
+        <p class="hero-subtitulo">Inventario disponible organizado por marca para solicitar tu cotización directa con FitGear.</p>
       </div>
     </section>
 
     <section class="seccion-catalogo" id="catalogo" aria-labelledby="titulo-catalogo">
       <div class="contenedor">
-        <div class="titulo-seccion"><div><span class="subtitulo">ENCUENTRA TU EQUIPO</span><h2 id="titulo-catalogo">Catálogo de máquinas</h2></div><a href="#contacto" class="enlace-texto">¿Necesitas orientación?</a></div>
-        <div class="buscador-catalogo" role="search">
-          <div class="campo campo-busqueda"><label for="buscar-producto">¿Qué máquina buscas?</label><input type="search" id="buscar-producto" placeholder="Nombre, marca, modelo o área de entrenamiento" autocomplete="off"></div>
-          <button id="abrir-filtros" type="button" class="boton boton-neutral" aria-controls="filtros-avanzados" aria-expanded="false">Filtros</button>
+        <div class="titulo-seccion">
+          <div>
+            <span class="subtitulo">SHOWROOM EN LÍNEA</span>
+            <h2 id="titulo-catalogo">Catálogo de maquinaria</h2>
+          </div>
+          <p id="contador-productos" class="contador" role="status" aria-live="polite"></p>
         </div>
-        <div id="filtros-avanzados" class="filtros" hidden>
-          <div class="campo"><label for="filtro-marca">Marca</label><select id="filtro-marca"><option value="">Todas las marcas</option></select></div>
-          <div class="campo"><label for="filtro-categoria">Categoría</label><select id="filtro-categoria"><option value="">Todas las categorías</option></select></div>
-          <div class="campo"><label for="filtro-disponibilidad">Disponibilidad</label><select id="filtro-disponibilidad"><option value="">Todas</option><option value="disponible">Disponibles</option><option value="reservada">Reservadas</option><option value="vendida">Vendidas / sin existencias</option></select></div>
-          <div class="campo"><label for="filtro-comercial">Tipo de oferta</label><select id="filtro-comercial"><option value="">Todos los equipos</option><option value="preventa">En preventa</option><option value="oferta">En oferta</option></select></div>
-          <div class="campo"><label for="precio-minimo">Precio desde (Q)</label><input id="precio-minimo" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Sin mínimo"></div>
-          <div class="campo"><label for="precio-maximo">Precio hasta (Q)</label><input id="precio-maximo" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Sin máximo"></div>
-          <p class="ayuda ancho-completo">El rango de precio incluye únicamente equipos con precio publicado.</p>
+
+        <div class="catalogo-principal">
+          <div id="franja-marcas" class="franja-marcas-principal" hidden>
+            <span class="franja-etiqueta">Marcas:</span>
+            <div id="chips-marcas" class="chips-scroll" role="group" aria-label="Explorar por marca"></div>
+          </div>
+
+          <div id="lista-productos" class="catalogo-por-marcas"></div>
+
+          <div id="mensaje-vacio" class="estado-catalogo estado-vacio" hidden>
+            <h3 id="titulo-vacio">No hay maquinaria disponible en este momento</h3>
+            <p id="texto-vacio">Puedes solicitarnos la máquina que necesitas en la sección inferior.</p>
+          </div>
+
+          <div class="consulta-personalizada">
+            <div class="consulta-texto">
+              <span class="etiqueta">BÚSQUEDA BAJO PEDIDO</span>
+              <h3>¿No encuentras la máquina que buscas? ¡Nosotros te la conseguimos!</h3>
+              <p>Indícanos el equipo que necesitas y nuestro equipo revisará disponibilidad y opciones para tu proyecto.</p>
+            </div>
+            <button id="solicitud-personalizada" type="button" class="boton boton-dorado">Pedir máquina especial</button>
+          </div>
         </div>
-        <div class="herramientas-catalogo"><p id="contador-productos" class="contador" role="status" aria-live="polite"></p><div class="acciones-filtros"><button id="limpiar-filtros" type="button" class="enlace-texto" hidden>Limpiar filtros</button><label for="orden-productos" class="sr-only">Ordenar equipos</label><select id="orden-productos"><option value="disponibilidad">Disponibles primero</option><option value="precio-asc">Menor precio</option><option value="precio-desc">Mayor precio</option><option value="nombre">Nombre A–Z</option></select></div></div>
-        <p id="aviso-catalogo" class="aviso-catalogo" role="status" aria-live="polite" hidden></p>
-        <div id="lista-productos" class="grid-productos"></div>
-        <div id="mensaje-vacio" class="estado-catalogo" hidden><h3>No encontramos equipos con esta búsqueda</h3><p>Prueba otro nombre o elimina algún filtro. También puedes pedirnos una máquina que aún no aparece en el catálogo.</p><button id="restablecer-busqueda" type="button" class="boton boton-principal">Limpiar búsqueda y filtros</button></div>
-        <div class="consulta-personalizada"><div><h3>¿No encuentras la máquina que necesitas?</h3><p>Dinos qué equipo buscas y cuántas unidades necesitas.</p></div><button id="solicitud-personalizada" type="button" class="boton boton-contorno">Solicitar un equipo</button></div>
       </div>
     </section>
 
-    <section class="contacto" id="contacto" aria-labelledby="titulo-contacto"><div class="contenedor contacto-contenido"><div><span class="subtitulo">ATENCIÓN FITGEAR</span><h2 id="titulo-contacto">Hablemos de tu próximo equipo</h2><p>Envíanos lo que buscas. Revisaremos disponibilidad y opciones para continuar la conversación por el teléfono que indiques.</p><div id="contactos-oficiales" class="contactos-oficiales"></div><p id="horario-contacto" hidden></p></div><div><h3>Así funciona tu cotización</h3><ol><li>Elige un equipo o arma tu lista.</li><li>Indica cantidades y déjanos tus datos.</li><li>FitGear revisará tu consulta y confirmará precios, disponibilidad y condiciones.</li></ol><div class="opciones-pago"><h3>Opciones de pago</h3><ul aria-label="Formas de pago disponibles"><li>Visacuotas</li><li>Transferencia bancaria</li><li>Otras formas de pago</li></ul><p>Consulta las opciones y condiciones de pago al cotizar tu equipo.</p></div></div></div></section>
+    <section class="contacto" id="contacto" aria-labelledby="titulo-contacto">
+      <div class="contenedor contacto-contenido">
+        <div class="contacto-principal">
+          <span class="subtitulo">ATENCIÓN FITGEAR</span>
+          <h2 id="titulo-contacto">Hablemos de tu próximo proyecto</h2>
+          <p>Ya sea un equipo puntual o el equipamiento completo de tu gimnasio, nuestro equipo revisa disponibilidad y prepara tu cotización formal para continuar por el medio que prefieras.</p>
+          <div id="contactos-oficiales" class="contactos-oficiales"></div>
+          <p id="horario-contacto" hidden></p>
+        </div>
+        <div class="contacto-detalles">
+          <div class="tarjeta-pasos">
+            <h3>Así funciona tu cotización</h3>
+            <ol class="lista-pasos">
+              <li>Elige un equipo o arma tu lista.</li>
+              <li>Indica cantidades y déjanos tus datos.</li>
+              <li>FitGear revisará tu consulta y confirmará precios, disponibilidad y condiciones.</li>
+            </ol>
+          </div>
+          <div class="opciones-pago">
+            <h3>Opciones de pago disponibles</h3>
+            <ul aria-label="Formas de pago disponibles">
+              <li>Visacuotas</li>
+              <li>Transferencia bancaria</li>
+              <li>Otras formas de pago</li>
+            </ul>
+            <p>Consulta las opciones y condiciones de pago al recibir tu cotización formal.</p>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
-  <footer class="pie"><div class="contenedor"><p>© <span id="anio-actual"></span> FitGear Venta y Renta.</p><span>Equipamiento comercial para gimnasios.</span></div></footer>
 
-  <aside class="barra-interes" aria-label="Tu cotización" hidden><div><strong>Mi cotización de equipos</strong><p id="cantidad-seleccion">0 equipos seleccionados</p></div><button id="abrir-solicitud" type="button" class="boton boton-principal">Revisar cotización</button></aside>
+  <footer class="pie">
+    <div class="contenedor">
+      <p>© <span id="anio-actual"></span> FitGear Venta y Renta.</p>
+      <span>Equipamiento comercial para gimnasios.</span>
+    </div>
+  </footer>
+
+  <aside class="barra-interes" aria-label="Tu cotización" hidden>
+    <div class="barra-interes-info">
+      <span class="barra-punto" aria-hidden="true"></span>
+      <div>
+        <strong id="cantidad-seleccion">0 equipos seleccionados</strong>
+        <p id="resumen-barra">Selecciona tus máquinas y solicita una cotización personalizada</p>
+      </div>
+    </div>
+    <button id="abrir-solicitud" type="button" class="boton boton-dorado">Ver y cotizar →</button>
+  </aside>
+
   <dialog id="solicitud-dialogo" class="solicitud-modal" aria-labelledby="titulo-solicitud">
-    <div class="solicitud-cabecera"><h2 id="titulo-solicitud">Mi cotización de equipos</h2><button id="cerrar-formulario" type="button" class="boton boton-neutral">Cerrar</button></div>
-    <p id="introduccion-solicitud">Revisaremos disponibilidad y te contactaremos por el teléfono que indiques. No se realiza ningún pago en línea.</p>
-    <form id="form-solicitud">
-      <div id="solicitud-maquinas" class="equipos-solicitud"></div>
-      <p id="resumen-precio-solicitud" class="resumen-precio" hidden></p>
-      <fieldset id="campos-personalizados" class="solicitud-campos" disabled hidden><legend class="sr-only">Equipo que necesitas</legend>
-        <label>Marca que buscas (opcional)<input name="marca_buscada" maxlength="100"></label><label>Máquina o modelo *<input name="maquina_buscada" maxlength="160"></label>
-        <label>Cantidad *<input name="cantidad_personalizada" type="number" min="1" max="999" step="1" value="1" inputmode="numeric"></label><label>Presupuesto aproximado Q (opcional)<input name="presupuesto" type="number" min="0" max="9999999999" step="0.01" inputmode="decimal"></label>
-      </fieldset>
-      <div class="solicitud-campos"><label>Nombre completo *<input name="nombre" maxlength="120" minlength="3" autocomplete="name" required></label><label>Teléfono o WhatsApp *<input name="telefono" type="tel" minlength="8" maxlength="22" autocomplete="tel" required placeholder="Ej. 5555 5555"></label><label class="solicitud-ancho">Me interesa<select name="operacion"><option value="compra">Comprar</option><option value="preventa">Consultar preventa</option><option value="renta">Rentar</option></select></label></div>
-      <details class="datos-opcionales"><summary>Agregar correo o comentario (opcional)</summary><div class="solicitud-campos"><label>Correo electrónico<input name="correo" type="email" maxlength="254" autocomplete="email"></label><label>Comentario o pregunta<textarea name="mensaje" maxlength="2000" rows="3"></textarea></label></div></details>
-      <div class="campo-antibot" aria-hidden="true"><label>Dejar vacío<input name="website" tabindex="-1" autocomplete="off"></label></div>
-      <p class="ayuda">Usaremos los datos que envíes para atender esta consulta comercial.</p>
-      <div class="solicitud-pie"><button type="submit" class="boton boton-principal">Enviar solicitud</button><span class="ayuda">Sin cuenta y sin pagos en línea.</span></div>
+    <div class="solicitud-cabecera">
+      <div>
+        <h2 id="titulo-solicitud">Cotizador FitGear</h2>
+        <p class="solicitud-subtitulo">Un solo flujo para catálogo y pedidos especiales</p>
+      </div>
+      <button id="cerrar-formulario" type="button" class="boton boton-cerrar-suave" aria-label="Cerrar cotizador">Cerrar ×</button>
+    </div>
+
+    <div id="selector-modo-solicitud" class="modo-tabs" role="tablist" aria-label="Tipo de solicitud">
+      <button id="tab-modo-catalogo" type="button" role="tab" class="modo-tab" aria-selected="true">Mi lista (<span id="tab-contador">0</span>)</button>
+      <button id="tab-modo-especial" type="button" role="tab" class="modo-tab" aria-selected="false">Pedir máquina especial</button>
+    </div>
+
+    <div id="indicador-pasos" class="pasos-indicador" aria-label="Progreso de solicitud">
+      <span id="paso-pill-1" class="paso-pill activo">1. Tus equipos</span>
+      <span class="paso-flecha" aria-hidden="true">→</span>
+      <span id="paso-pill-2" class="paso-pill">2. Tus datos</span>
+    </div>
+
+    <form id="form-solicitud" novalidate>
+      <section id="paso-equipos" class="paso-panel">
+        <div id="solicitud-maquinas" class="equipos-solicitud"></div>
+        <div id="nota-proyecto-multiple" class="nota-proyecto" hidden>
+          <strong>¿Equipando un área o gimnasio completo?</strong> Nuestro equipo revisará tu lista para brindarte asesoría y condiciones comerciales personalizadas.
+        </div>
+        <p id="resumen-precio-solicitud" class="resumen-precio" hidden></p>
+        <div class="paso-pie">
+          <button id="ir-paso-datos" type="button" class="boton boton-dorado ancho-completo-btn">Continuar con mis datos →</button>
+          <span class="ayuda">Sin cuenta y sin pagos en línea.</span>
+        </div>
+      </section>
+
+      <section id="paso-datos" class="paso-panel" hidden>
+        <button id="volver-paso-equipos" type="button" class="boton-volver-paso">← Revisar mis equipos seleccionados</button>
+
+        <div class="solicitud-campos">
+          <label class="solicitud-ancho">Nombre completo *<input name="nombre" maxlength="120" minlength="3" autocomplete="name" required placeholder="Tu nombre y apellido"></label>
+          <label>Teléfono de contacto *<input name="telefono" type="tel" minlength="8" maxlength="22" autocomplete="tel" required placeholder="Ej. 5555 5555"></label>
+          <label>Correo electrónico *<input name="correo" type="email" maxlength="254" autocomplete="email" required placeholder="tu@correo.com"></label>
+          <label class="solicitud-ancho">Empresa o gimnasio (opcional)<input name="empresa" maxlength="160" autocomplete="organization" placeholder="Nombre de tu gimnasio o proyecto"></label>
+        </div>
+
+        <div id="campos-maquina-especial" class="solicitud-campos" hidden>
+          <label class="solicitud-ancho">Nombre de la máquina *<input name="maquina_especial" maxlength="160" placeholder="Ej. Hack Squat, Linear Leg Press, Chest Press"></label>
+          <label>Músculo o grupo muscular *<input name="musculo_especial" maxlength="120" placeholder="Ej. Cuádriceps, glúteos, pecho, espalda"></label>
+          <label>Marca *<input name="marca_especial" maxlength="100" placeholder="Ej. Hammer Strength, Life Fitness, Nautilus"></label>
+          <label class="solicitud-ancho">Serie o línea de fabricación *<input name="serie_especial" maxlength="120" placeholder="Ej. Plate Loaded, Signature Series, Inspiration"></label>
+        </div>
+
+        <details id="bloque-comentario" class="datos-opcionales">
+          <summary id="titulo-comentario">Agregar comentario o detalle adicional (opcional)</summary>
+          <div class="solicitud-campos">
+            <label class="solicitud-ancho"><span id="etiqueta-comentario">Comentario o pregunta</span><textarea name="mensaje" maxlength="2000" rows="3" placeholder="Ej. Ubicación de entrega, plazo o consulta sobre Visacuotas"></textarea></label>
+          </div>
+        </details>
+
+        <div class="campo-antibot" aria-hidden="true">
+          <label>Dejar vacío<input name="website" tabindex="-1" autocomplete="off"></label>
+        </div>
+
+        <p id="introduccion-solicitud" class="ayuda">FitGear revisará tu solicitud para confirmar disponibilidad, precios y condiciones formales. Recordaremos tus datos en esta sesión.</p>
+
+        <div class="solicitud-pie">
+          <button type="submit" class="boton boton-dorado ancho-completo-btn">Enviar solicitud de cotización</button>
+          <span class="ayuda">Sin cuenta y sin pagos en línea · Opciones con Visacuotas.</span>
+        </div>
+      </section>
     </form>
-    <p id="resultado-solicitud" role="status" aria-live="polite" tabindex="-1"></p>
-    <button id="seguir-explorando" type="button" class="boton boton-contorno" hidden>Seguir explorando equipos</button>
+
+    <div id="bloque-resultado" class="bloque-resultado">
+      <p id="resultado-solicitud" role="status" aria-live="polite" tabindex="-1"></p>
+      <div id="acciones-exito" class="acciones-exito" hidden>
+        <button id="seguir-explorando" type="button" class="boton boton-dorado ancho-completo-btn">Seguir explorando equipos</button>
+      </div>
+    </div>
   </dialog>
+
+  <div id="toast-catalogo" class="toast-catalogo" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

@@ -14,7 +14,12 @@ for(const archivo of archivos){
  if(textoSensible(texto)){console.error(`Posible secreto en ${archivo}; contenido omitido.`);errores++;}
  if(/\.(js|mjs)$/.test(archivo)){
   try{execFileSync(process.execPath,['--check',archivo],{stdio:'pipe'});}catch{console.error(`Sintaxis inválida: ${archivo}`);errores++;}
-  if(/^(admin\/js|js)\//.test(archivo)&&/\.innerHTML\s*=|\.outerHTML\s*=|\beval\s*\(|new Function\s*\(|document\.write\s*\(/.test(texto)){console.error(`Sumidero de ejecución/HTML inseguro: ${archivo}`);errores++;}
+  if(/^(admin|js)\//.test(archivo)&&/\.innerHTML\s*=|\.outerHTML\s*=|\beval\s*\(|new Function\s*\(|document\.write\s*\(/.test(texto)){console.error(`Sumidero de ejecución/HTML inseguro: ${archivo}`);errores++;}
+  if(/^(admin|js)\//.test(archivo)&&/\bprompt\s*\(/.test(texto)){console.error(`Diálogo bloqueante prompt() detectado en ${archivo}`);errores++;}
+ }
+ if(/^css\/.+\.css$/.test(archivo)){
+  const defs=new Set([...texto.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map(m=>m[1]));
+  for(const m of texto.matchAll(/var\((--[a-zA-Z0-9_-]+)/g)){if(!defs.has(m[1])){console.error(`Variable CSS indefinida ${m[1]} en ${archivo}`);errores++;}}
  }
 }
 if(process.argv.includes('--history')){

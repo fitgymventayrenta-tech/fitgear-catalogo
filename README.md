@@ -1,86 +1,73 @@
 # FitGear Venta y Renta
 
-Catálogo público y administrador con Supabase. Un repositorio, dos proyectos de Vercel y una misma base de datos.
+Catálogo público y panel administrativo en JavaScript nativo (sin frameworks ni dependencias externas), conectados a una única base de datos PostgreSQL en Supabase y publicados en dos proyectos estáticos de Vercel.
 
-## Dónde está cada cosa
+## Estructura del proyecto
 
 ```text
-index.html                       Página pública
-Logo Fit Gear.png                Logotipo
-js/                              Código del catálogo y configuración compartida
-  app.js                         Inicio del catálogo
-  CatalogoController.js          Búsquedas, selección y solicitudes
-  CatalogoView.js                Tarjetas, fotos y detalles
-  ProductoModel.js               Datos del catálogo y envío de solicitudes
-  comercial.js                   Validaciones y utilidades compartidas
-  supabase.js                    URL y clave pública de Supabase
-  contacto.js                    Información de contacto
+index.html                  Catálogo público (ruta /)
+Logo Fit Gear.png           Logotipo corporativo
+package.json                Manifiesto ESM y scripts de prueba/build (0 dependencias)
+vercel.json                 Cabeceras HTTP y Content-Security-Policy
+css/
+  style.css                 Estilos del catálogo público y vista previa
+  admin.css                 Estilos del panel administrativo
+js/
+  supabase.js               Configuración única de Supabase, contacto oficial y cliente HTTP/RPC
+  comercial.js              Precios, ofertas/preventas, búsquedas, validaciones, métricas y helpers DOM
+  catalogo.js               Catálogo público completo (modelo, vista, controlador y vista previa embebida)
+  cotizaciones.js           Motor decimal BigInt (GTQ/USD, descuentos, cargos) y generador PDF carta
 admin/
-  index.html                     Acceso y panel administrativo
-  vista-catalogo.html             Vista previa del catálogo
-  js/
-    app.js                       Inicio del administrador
-    AdminController.js           Acciones del administrador
-    AdminView.js                 Pantallas y formularios
-    AdminModel.js                Sesión y operaciones de datos
-    vista-catalogo.js             Vista previa de máquinas
-css/                             Estilos públicos, administrativos y vista previa
-supabase/                        Migraciones y diagnóstico de la base de datos
-scripts/                         Build y comprobaciones automáticas
-tests/                          Pruebas funcionales y de seguridad
-.github/workflows/seguridad.yml   Comprobaciones en GitHub
-vercel.json                      Cabeceras de seguridad
-AUDITORIA_SEGURIDAD_FITGEAR.md     Informe y configuraciones pendientes
+  index.html                Panel administrativo (ruta /admin/)
+  vista-catalogo.html       Vista previa embebida del catálogo
+  model.js                  Sesión ADMIN, inventario, Storage y operaciones CRM
+  view.js                   Interfaz de dashboard, inventario, clientes, cotizaciones y ventas
+  controller.js             Controlador administrativo y arranque
+supabase/
+  esquema_fitgear.sql       Esquema unificado, idempotente y no destructivo (14 tablas, RLS, RPCs e índices)
+  verificar_seguridad.sql   Diagnóstico de solo lectura de RLS, funciones, privilegios e índices
+scripts/
+  build-static.mjs          Compila dist/catalogo y dist/admin aislando recursos privados
+  check-security.mjs        Escáner de secretos, historial Git, sintaxis JS y sumideros DOM
+  preview-local.mjs         Servidor local con PostgreSQL aislado (no escribe en Supabase)
+tests/
+  unit.test.mjs             Pruebas unitarias de inventario, catálogo, CRM, PDF y seguridad
+  db.fixture.sql            Fixture vacío para PostgreSQL local de pruebas (no usar en producción)
+  db.integration.sql        Pruebas de integración SQL (RLS, membresía, CRM, cotizaciones y auditoría)
+  browser.e2e.mjs           Pruebas E2E en navegador (requiere Chrome y playwright-core)
 ```
 
-Los archivos están agrupados por uso. No hay subcarpetas de un solo archivo para modelos, vistas, controladores, configuración ni utilidades.
+## Ejecución y publicación
 
-## Ejecutar y publicar
-
-Para ver el proyecto localmente, utiliza un servidor estático desde esta carpeta, por ejemplo `python3 -m http.server 8000`. El catálogo abre en `/` y el administrador en `/admin/`.
-
-En los dos proyectos de Vercel: Framework Preset **Other** y Root Directory en la raíz del repositorio.
+- **Servidor estático local:** `python3 -m http.server 8000` (catálogo en `/` y panel en `/admin/`).
+- **Vista local con PostgreSQL aislado:** `npm run preview` (`http://127.0.0.1:8000`, importa solo catálogo publicado y no escribe en Supabase).
+- **Despliegue en Vercel** (Framework Preset **Other**, Root Directory en raíz):
 
 | Proyecto | Build Command | Output Directory |
 | --- | --- | --- |
 | Catálogo | `node scripts/build-static.mjs catalogo` | `dist/catalogo` |
-| Administrador | `node scripts/build-static.mjs admin` | `dist/admin` |
+| Administrador | `
+ | `dist/admin` |
 
-`dist/` se genera al compilar: no se guarda en Git ni hace falta mantenerlo como copia del código. La URL principal del proyecto ADMIN abre su login.
+`dist/` se genera al compilar y está excluido de Git. `dist/catalogo` excluye `admin/` y `js/cotizaciones.js`.
 
-## Atención de clientes
+## Flujos comerciales conservados
 
-El directorio muestra el contacto, su atención y sus compras registradas. Cada solicitud se marca **Pendiente** o **Atendido**, independientemente de cotizaciones y ventas. Si tiene alguna solicitud pendiente, el cliente aparece pendiente; sin solicitudes se indica esa condición.
+- **Precios:** normal (`precio`), preventa (`precio_especial`) y oferta (`precio_oferta`) independientes; si coinciden preventa y oferta, prevalece la oferta y debe ser inferior a ambos.
+- **Atención y clientes:** directorio con estados `Pendiente` / `Atendido` independientes de ventas, ficha de cliente con solicitudes, notas (`clientes.observaciones`) y detección automática de recurrencia por ventas confirmadas.
+- **Cotizaciones con aprobación ADMIN:** el catálogo público solo envía solicitudes y recibe acuse sin PDF. ADMIN revisa precios, descuentos individuales/generales, cargos y moneda GTQ/USD con tipo de cambio manual, valida vista previa en PostgreSQL, aprueba y archiva el PDF definitivo de forma inmutable en `cotizacion_documentos`. Confirmar pedido descuenta inventario y conserva base GTQ.
 
-Dentro de **Ver ficha** están las máquinas solicitadas, las notas editables y el historial de ventas. Las notas reutilizan `clientes.observaciones` y la atención reutiliza `solicitudes.estado`; este cambio no necesita ejecutar SQL. Se conservan los datos y estados comerciales anteriores, aunque se retira la pantalla «Oportunidades».
+## Base de datos y seguridad
 
-Un cliente con al menos una venta confirmada se muestra como recurrente para su próxima compra. Las cotizaciones y las notas no cuentan como ventas. **Registrar venta** reutiliza la cotización aceptada y la confirmación de pedido existentes, que registran la venta y descuentan inventario. Las herramientas de seguimiento, cotizaciones y pedidos siguen disponibles en **Seguimiento y ventas**.
+1. **Antes de aplicar cambios en Supabase:** crea y verifica un respaldo completo, ejecuta `supabase/verificar_seguridad.sql` (solo lectura) y confirma que los usuarios administrativos existan en `public.administradores`.
+2. **Aplicación:** `supabase/esquema_fitgear.sql` unifica las 14 tablas con RLS + políticas `RESTRICTIVE`, triggers de validación/auditoría, funciones RPC, bucket `maquinas` y 18 índices de rendimiento de forma idempotente y sin borrar datos comerciales.
+3. **Nunca** ejecutar `tests/db.fixture.sql` ni `tests/db.integration.sql` sobre producción.
+4. **Pendientes coordinados en plataforma:** deshabilitar altas públicas en Supabase Auth / configurar MFA y protección de ramas en GitHub; evaluar proyección de columnas públicas de `productos` y rate limiting por IP / CAPTCHA servidor para formularios públicos.
 
-## Comprobar cambios
+## Verificación
 
 ```sh
-node scripts/check-security.mjs --history
-node --test tests/fitgear.test.mjs tests/seguridad.test.mjs
-node scripts/build-static.mjs catalogo
-node scripts/build-static.mjs admin
+npm run test:security
+npm test
+npm run build
 ```
-
-Las pruebas SQL y sus archivos `tests/supabase_*.sql` son exclusivamente para una base local vacía de pruebas. **Nunca ejecutarlos en la base comercial.** GitHub utiliza un PostgreSQL temporal para estas comprobaciones.
-
-## Base de datos y archivos privados
-
-Las migraciones de `supabase/` se conservan para mantener y recuperar el sistema: no son archivos duplicados. No ejecutarlas indiscriminadamente; algunas cambian permisos y presuponen la estructura existente.
-
-Antes de aplicar la migración de auditoría, leer [el informe de seguridad](AUDITORIA_SEGURIDAD_FITGEAR.md), verificar respaldo, políticas y membresía ADMIN. Esa migración no fue aplicada a producción por el asistente.
-
-No guardar contraseñas, datos de clientes ni claves `service_role` en el código ni en las salidas publicadas. La configuración del navegador utiliza una clave pública y necesita RLS correctamente aplicada.
-
-La reorganización aplanó las carpetas sin fusionar la lógica de los módulos. Se conservaron las pruebas, la seguridad y la separación de los dos sitios. Los archivos fuente anteriores se guardaron en un ZIP externo al proyecto antes de moverlos.
-
-## Precios, ofertas y preventa
-
-Antes de publicar esta versión, ejecutar completo `supabase/migracion_precios_catalogo.sql` en el SQL Editor de Supabase. Agrega `precio_oferta` y valida los precios sin reemplazar los registros existentes. No se aplicó a producción automáticamente.
-
-El editor conserva el precio normal (`precio`), el de preventa (`precio_especial`) y el de oferta por separado. Los interruptores de preventa y oferta son independientes y desactivarlos conserva sus importes. Con ambas condiciones activas, la oferta es el precio vigente y debe ser inferior al normal y al de preventa. Ese precio también se utiliza para filtros, orden y cotizaciones nuevas; las cotizaciones y ventas anteriores conservan sus importes.
-
-Las fichas antiguas marcadas en oferta sin un precio rebajado válido muestran su precio normal o de preventa hasta completarlas; al editarlas, se debe indicar el precio de oferta o desactivar la condición. No se inventan descuentos ni se modifican precios históricos.

@@ -1,0 +1,16 @@
+{
+  "name": "fitgear-catalogo",
+  "version": "1.6.0",
+  "private": true,
+  "type": "module",
+  "description": "Catálogo público y panel administrativo de FitGear Venta y Renta",
+  "scripts": {
+    "test": "node --test tests/unit.test.mjs",
+    "test:e2e": "node --test tests/e2e.test.mjs",
+    "test:security": "node scripts/check-security.mjs --history",
+    "build:catalogo": "node scripts/build-static.mjs catalogo",
+    "build:admin": "node scripts/build-static.mjs admin",
+    "build": "node scripts/build-static.mjs catalogo && node scripts/build-static.mjs admin",
+    "preview": "node scripts/preview-local.mjs"
+  }
+}

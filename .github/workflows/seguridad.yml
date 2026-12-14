@@ -34,21 +34,20 @@ jobs:
           node-version: '24'
       - name: Secretos, historial, sintaxis y sumideros inseguros
         run: node scripts/check-security.mjs --history
-      - name: Pruebas unitarias y seguridad
-        run: node --test tests/fitgear.test.mjs tests/seguridad.test.mjs
+      - name: Pruebas unitarias, seguridad, PDF y cotizaciones
+        run: node --test tests/unit.test.mjs
       - name: Compilar ambos sitios sin datos privados
         run: |
           node scripts/build-static.mjs catalogo
           node scripts/build-static.mjs admin
-      - name: Probar SQL y RLS en PostgreSQL aislado
+      - name: Probar esquema unificado, idempotencia, RLS, CRM y cotizaciones en PostgreSQL aislado
         env:
           PGPASSWORD: fitgear_ci_temporal
-        run: psql -h 127.0.0.1 -U postgres -d fitgear_test -v ON_ERROR_STOP=1 -f tests/seguridad.setup.sql
-      - name: Regresión CRM con autorización por membresía
+        run: psql -h 127.0.0.1 -U postgres -d fitgear_test -v ON_ERROR_STOP=1 -f tests/db.fixture.sql -f supabase/esquema_fitgear.sql -f supabase/esquema_fitgear.sql -f tests/db.integration.sql
+      - name: Prueba E2E comercial completa (catálogo -> cotización PDF -> venta -> abonos -> recibos PDF)
         env:
-          FITGEAR_TEST_DATABASE: '1'
-          PGHOST: 127.0.0.1
-          PGUSER: postgres
-          PGDATABASE: fitgear_test
           PGPASSWORD: fitgear_ci_temporal
-        run: node scripts/test-crm-auth.mjs
+          FITGEAR_PG_HOST: 127.0.0.1
+          FITGEAR_PG_PORT: '5432'
+          FITGEAR_PG_USER: postgres
+        run: node --test tests/e2e.test.mjs
