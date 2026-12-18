@@ -20,19 +20,23 @@ import {
   numeroReciboVenta,
   precioProducto,
   preciosProducto,
+  prioridadCatalogo,
   resumenCliente,
   resumenCuentasPorCobrar,
-  resumenFinancieroVenta
+  resumenFinancieroVenta,
+  telefonoNormalizado,
+  textoBusquedaProducto
 } from '../js/comercial.js?v=45';
 import {
   calcularCotizacion,
   cargarExtrasPDF,
+  convertirImporteGTQ,
   crearVistaPrevia,
   estadoCotizacion,
   fichaMaquinaCotizacion,
   formatoImporte,
   validarDocumento
-} from '../js/cotizaciones.js?v=45';
+} from '../js/cotizaciones.js?v=47';
 
 const SECCIONES = ['dashboard', 'catalogo', 'solicitudes', 'cotizaciones', 'clientes', 'ventas'];
 const ESTADOS_COTIZACION = {
@@ -601,6 +605,7 @@ export class AdminView {
         if (datos.alRefrescarProducto) datos.alRefrescarProducto(actualizado);
         else this.datosMaquinaCotizada(datos, datos.partidaCotizada, actualizado);
       }
+      this.alActualizarProductos?.();
     }
   }
 
@@ -1520,6 +1525,26 @@ export class AdminView {
     const dialogo = this.formulario(
       tituloModal,
       (raiz, form) => {
+        form.noValidate = true;
+        form.addEventListener('keydown', e => {
+          if (e.key === 'Enter' && e.target?.tagName === 'INPUT' && !e.target.closest?.('.panel-nuevo-cliente')) {
+            e.preventDefault();
+          }
+        });
+        const enfocarCampo = campo => {
+          if (!campo) return;
+          const det = campo.closest?.('details');
+          if (det) det.open = true;
+          campo.classList?.add('campo-error');
+          campo.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+          campo.focus?.();
+          const limpiar = () => campo.classList?.remove('campo-error');
+          campo.addEventListener?.('input', limpiar, { once: true });
+          campo.addEventListener?.('change', limpiar, { once: true });
+        };
+        const hoyGT = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Guatemala', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+        const fechaMas15Dias = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Guatemala', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(Date.now() + 15 * 86400000));
+
         const ajustes = documento?.ajustes || {};
         const grid = this.elemento('div', 'cotizacion-editor-grid');
         const colIzq = this.elemento('div', 'cotizacion-col-izq');
@@ -1532,16 +1557,19 @@ export class AdminView {
         const secCli = this.elemento('fieldset');
         secCli.append(this.elemento('legend', '', '1. Datos del cliente'));
 
-        let clienteIdInicial = String(cliente?.id || documento?.cliente_id || solicitud?.cliente_id || this.comercial.clientes[0]?.id || '');
+        let clienteIdInicial = String(cliente?.id || documento?.cliente_id || solicitud?.cliente_id || '');
         const filaCli = this.elemento('div', 'campos');
         let buscarCli = null;
         if (!bloqueado) {
           buscarCli = this.campo(filaCli, 'buscar_cliente_cot', 'Buscar cliente registrado', 'search', '');
           buscarCli.placeholder = 'Nombre, gimnasio, teléfono o correo…';
+          buscarCli.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
         }
         const elegido = this.campo(filaCli, 'cliente', 'Cliente seleccionado', 'select', clienteIdInicial, []);
         elegido.disabled = bloqueado;
-        secCli.append(filaCli);
+        const estadoBusquedaCli = this.elemento('p', 'ayuda');
+        estadoBusquedaCli.hidden = true;
+        secCli.append(filaCli, estadoBusquedaCli);
 
         const fichaResumenCli = this.elemento('div', 'resumen-cliente-cot');
         const alertaTelCli = this.elemento('p', 'alerta-comercial');
@@ -1550,6 +1578,7 @@ export class AdminView {
 
         // Registro rápido de cliente nuevo inline (solo Modalidad A)
         let panelNuevoCli = null;
+        let syncPanelNuevo = () => {};
         if (!bloqueado) {
           const barraCli = this.elemento('div', 'acciones');
           const btnToggleNuevo = this.elemento('button', 'secundario btn-compacto', '+ Registrar cliente nuevo');
@@ -1558,7 +1587,6 @@ export class AdminView {
           secCli.append(barraCli);
 
           panelNuevoCli = this.elemento('div', 'panel-nuevo-cliente');
-          panelNuevoCli.hidden = this.comercial.clientes.length > 0;
           panelNuevoCli.append(this.elemento('p', 'ayuda', 'Registra un cliente nuevo sin salir de la cotización. Se verificará que el teléfono no esté duplicado.'));
           const gridNuevo = this.elemento('div', 'campos');
           const ncNombre = this.campo(gridNuevo, 'nc_nombre', 'Nombre completo *'); ncNombre.maxLength = 120;
@@ -1567,44 +1595,87 @@ export class AdminView {
           const ncCorreo = this.campo(gridNuevo, 'nc_correo', 'Correo electrónico', 'email'); ncCorreo.maxLength = 254;
           const ncDir = this.campo(gridNuevo, 'nc_direccion', 'Dirección / ubicación'); ncDir.maxLength = 500;
           const ncObs = this.campo(gridNuevo, 'nc_observaciones', 'Observaciones'); ncObs.maxLength = 1000;
+          const inputsNuevoCli = [ncNombre, ncEmpresa, ncTel, ncCorreo, ncDir, ncObs];
           panelNuevoCli.append(gridNuevo);
 
           const estadoNuevo = this.elemento('p', 'ayuda');
           const accNuevo = this.elemento('div', 'acciones');
+          const limpiarNuevoCli = () => {
+            for (const inp of inputsNuevoCli) inp.value = '';
+            estadoNuevo.replaceChildren();
+            estadoNuevo.className = 'ayuda';
+          };
+          syncPanelNuevo = abierto => {
+            panelNuevoCli.hidden = !abierto;
+            for (const inp of inputsNuevoCli) inp.disabled = !abierto;
+            btnToggleNuevo.textContent = abierto ? 'Ocultar registro de cliente' : '+ Registrar cliente nuevo';
+          };
+
           const btnGuardarCli = this.boton('Guardar y seleccionar cliente', async () => {
             try {
               const nombreVal = ncNombre.value.trim();
               const telVal = ncTel.value.trim();
+              const correoVal = ncCorreo.value.trim();
+              const telNorm = telefonoNormalizado(telVal);
               if (nombreVal.length < 3) throw new Error('Escribe el nombre completo del cliente (mínimo 3 caracteres).');
-              if (!/^[+0-9 ()-]{8,22}$/.test(telVal)) throw new Error('Ingresa un número de teléfono válido (8 a 22 caracteres).');
+              if (!/^\+?[0-9 ()-]{8,22}$/.test(telVal) || telNorm.length < 8 || telNorm.length > 15) {
+                throw new Error('Ingresa un número de teléfono válido (8 a 15 dígitos).');
+              }
+              if (correoVal && (correoVal.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correoVal))) {
+                throw new Error('Ingresa un correo electrónico válido o déjalo vacío.');
+              }
+              const existente = (this.comercial?.clientes || []).find(c =>
+                (c.telefono_normalizado && c.telefono_normalizado === telNorm) ||
+                (c.telefono && telefonoNormalizado(c.telefono) === telNorm)
+              );
+              if (existente) {
+                estadoNuevo.replaceChildren(
+                  document.createTextNode(`Ya existe un cliente registrado con ese teléfono (${existente.nombre}). `),
+                  this.boton('Seleccionar cliente existente', () => {
+                    limpiarNuevoCli();
+                    if (buscarCli) buscarCli.value = '';
+                    syncPanelNuevo(false);
+                    poblarClientes(String(existente.id), { forzarCalculo: true });
+                  }, 'secundario btn-compacto')
+                );
+                estadoNuevo.className = 'error';
+                return;
+              }
               estadoNuevo.textContent = 'Guardando cliente…';
               estadoNuevo.className = 'ayuda';
               const creado = await this.onComercial('cliente', {
                 nombre: nombreVal, empresa: ncEmpresa.value.trim(), telefono: telVal,
-                whatsapp: telVal, correo: ncCorreo.value.trim(),
+                whatsapp: telVal, correo: correoVal,
                 ubicacion_original: ncDir.value.trim(), observaciones: ncObs.value.trim(),
                 tipo: 'particular', origen: 'cotizacion_admin'
               });
-              for (const inp of [ncNombre, ncEmpresa, ncTel, ncCorreo, ncDir, ncObs]) inp.value = '';
+              if (creado && this.comercial && !this.comercial.clientes.some(c => String(c.id) === String(creado.id))) {
+                this.comercial.clientes = [creado, ...this.comercial.clientes];
+              }
+              limpiarNuevoCli();
               if (buscarCli) buscarCli.value = '';
-              poblarClientes(creado ? String(creado.id) : '');
-              panelNuevoCli.hidden = true;
-              estadoNuevo.textContent = '';
-              calcular();
+              syncPanelNuevo(false);
+              poblarClientes(creado ? String(creado.id) : '', { forzarCalculo: true });
             } catch (err) {
               estadoNuevo.textContent = err.message;
               estadoNuevo.className = 'error';
             }
           }, 'btn-dorado btn-compacto');
+          for (const inp of inputsNuevoCli) {
+            inp.addEventListener('keydown', e => {
+              if (e.key === 'Enter') { e.preventDefault(); btnGuardarCli.click(); }
+            });
+          }
           const btnCancelarCli = this.elemento('button', 'secundario btn-compacto', 'Cancelar');
           btnCancelarCli.type = 'button';
-          btnCancelarCli.onclick = () => { panelNuevoCli.hidden = true; estadoNuevo.textContent = ''; };
+          btnCancelarCli.onclick = () => { limpiarNuevoCli(); syncPanelNuevo(false); };
           accNuevo.append(btnGuardarCli, btnCancelarCli);
           panelNuevoCli.append(accNuevo, estadoNuevo);
           secCli.append(panelNuevoCli);
 
+          syncPanelNuevo((this.comercial?.clientes || []).length === 0);
           btnToggleNuevo.onclick = () => {
-            panelNuevoCli.hidden = !panelNuevoCli.hidden;
+            syncPanelNuevo(panelNuevoCli.hidden);
             if (!panelNuevoCli.hidden) ncNombre.focus();
           };
         }
@@ -1622,7 +1693,7 @@ export class AdminView {
             ? { ...(cli || {}), ...(documento?.cliente_datos || {}), nombre: documento?.cliente_datos?.nombre || cli?.nombre || solicitud?.nombre || '' }
             : cli;
           if (!dest) {
-            fichaResumenCli.append(this.elemento('p', 'ayuda', 'Selecciona un cliente o registra uno nuevo arriba para continuar.'));
+            fichaResumenCli.append(this.elemento('p', 'ayuda', 'Selecciona un cliente registrado o registra uno nuevo arriba para continuar.'));
             return;
           }
           const dir = dest.ubicacion_original || [dest.departamento, dest.municipio].filter(Boolean).join(', ');
@@ -1643,34 +1714,82 @@ export class AdminView {
           }
         };
 
-        const poblarClientes = (seleccionarId = elegido.value || clienteIdInicial) => {
-          const q = normalizarBusqueda(buscarCli?.value || '');
-          const todos = this.comercial?.clientes || [];
-          const filtrados = todos.filter(c =>
-            !q ||
-            String(c.id) === String(seleccionarId) ||
-            normalizarBusqueda([c.nombre, c.empresa, c.telefono, c.correo].join(' ')).includes(q)
-          );
+        let calcularListo = false;
+        const poblarClientes = (seleccionarId = elegido.value || clienteIdInicial, { forzarCalculo = false } = {}) => {
+          const valorPrevio = elegido.value;
+          const textoRaw = buscarCli?.value?.trim() || '';
+          const palabras = normalizarBusqueda(textoRaw).split(' ').filter(Boolean);
+          const todos = (this.comercial?.clientes || [])
+            .slice()
+            .sort((a, b) => String(a.nombre || '').localeCompare(String(b.nombre || ''), 'es', { sensitivity: 'base' }));
+
           elegido.replaceChildren();
+
+          if (bloqueado) {
+            const actual = todos.find(c => String(c.id) === String(clienteIdInicial));
+            const nombreBloq = actual
+              ? `${actual.nombre}${actual.empresa ? ` · ${actual.empresa}` : ''}${actual.telefono ? ` · ${actual.telefono}` : ' · Sin teléfono'}`
+              : (documento?.cliente_datos?.nombre || solicitud?.nombre || 'Cliente');
+            const o = this.elemento('option', '', nombreBloq);
+            o.value = String(clienteIdInicial);
+            elegido.append(o);
+            elegido.value = String(clienteIdInicial);
+            estadoBusquedaCli.hidden = true;
+            actualizarFichaCliente();
+            if (calcularListo && (forzarCalculo || valorPrevio !== elegido.value)) calcular();
+            return;
+          }
+
+          const filtrados = palabras.length
+            ? todos.filter(c => {
+                const contenido = normalizarBusqueda([c.nombre, c.empresa, c.telefono, c.whatsapp, c.correo, c.ubicacion_original].join(' '));
+                return palabras.every(pal => contenido.includes(pal));
+              })
+            : todos;
+
+          if (palabras.length) {
+            estadoBusquedaCli.hidden = false;
+            estadoBusquedaCli.textContent = filtrados.length === 0
+              ? `Sin coincidencias para «${textoRaw}».`
+              : filtrados.length === 1
+                ? `1 coincidencia de ${todos.length} clientes.`
+                : `${filtrados.length} coincidencias de ${todos.length} clientes.`;
+          } else {
+            estadoBusquedaCli.hidden = true;
+            estadoBusquedaCli.textContent = '';
+          }
+
           if (!filtrados.length) {
             const vacio = this.elemento('option', '', todos.length ? 'Sin coincidencias para esta búsqueda' : 'Sin clientes registrados');
             vacio.value = '';
             elegido.append(vacio);
+            elegido.value = '';
           } else {
+            if (!palabras.length) {
+              const placeholder = this.elemento('option', '', '— Selecciona un cliente registrado —');
+              placeholder.value = '';
+              elegido.append(placeholder);
+            }
             for (const c of filtrados) {
               const o = this.elemento('option', '', `${c.nombre}${c.empresa ? ` · ${c.empresa}` : ''}${c.telefono ? ` · ${c.telefono}` : ' · Sin teléfono'}`);
               o.value = String(c.id);
               elegido.append(o);
             }
-            if (filtrados.some(c => String(c.id) === String(seleccionarId))) elegido.value = String(seleccionarId);
-            else elegido.value = String(filtrados[0].id);
+            if (seleccionarId && filtrados.some(c => String(c.id) === String(seleccionarId))) {
+              elegido.value = String(seleccionarId);
+            } else if (palabras.length) {
+              elegido.value = String(filtrados[0].id);
+            } else {
+              elegido.value = '';
+            }
           }
           actualizarFichaCliente();
+          if (calcularListo && (forzarCalculo || valorPrevio !== elegido.value)) calcular();
         };
 
         poblarClientes(clienteIdInicial);
         if (buscarCli) buscarCli.oninput = () => poblarClientes(elegido.value);
-        elegido.addEventListener('change', () => { actualizarFichaCliente(); calcular(); });
+        elegido.addEventListener('change', () => { actualizarFichaCliente(); });
         colIzq.append(secCli);
 
         // === BLOQUE 2: SELECCIÓN DE MAQUINARIA (CATÁLOGO + BAJO PEDIDO) ===
@@ -1678,7 +1797,7 @@ export class AdminView {
         secCat.append(this.elemento('legend', '', '2. Selección de maquinaria del catálogo o bajo pedido'));
         const filtrosCat = this.elemento('div', 'filtros-linea');
         const busqMaq = this.campo(filtrosCat, 'buscar_maq_cot', 'Buscar maquinaria', 'search', '');
-        busqMaq.placeholder = 'Nombre, marca o modelo…';
+        busqMaq.placeholder = 'Nombre, marca, músculo o serie…';
         const filtroMarca = this.campo(filtrosCat, 'marca_maq_cot', 'Marca', 'select', '', [
           ['', 'Todas las marcas'],
           ...[...new Set((this.productos || []).map(p => p.marca).filter(Boolean))].sort().map(m => [m, m])
@@ -1702,8 +1821,9 @@ export class AdminView {
 
         // === BLOQUE 3: PRODUCTOS AGREGADOS (PARTIDAS) ===
         const secPartidas = this.elemento('fieldset');
+        const leyendaPartidas = this.elemento('legend', '', '3. Equipos incluidos en la cotización');
         secPartidas.append(
-          this.elemento('legend', '', '3. Equipos incluidos en la cotización'),
+          leyendaPartidas,
           this.elemento('p', 'ayuda', 'Orden de cálculo: precio × cantidad → descuento individual → descuento general → cargos → conversión final. Cambiar precios aquí no altera el catálogo ni descuenta inventario.')
         );
         const lineas = [], contenedor = this.elemento('div', 'lista-partidas-cot');
@@ -1717,14 +1837,20 @@ export class AdminView {
           valor.min = 0; valor.step = '.01';
           const mon = this.campo(grupo, `${pref}_moneda`, 'Moneda desc.', 'select', init.moneda || 'GTQ', [['GTQ', 'GTQ'], ['USD', 'USD']]);
           const sync = () => {
-            valor.disabled = tipo.value === 'ninguno';
+            const ninguno = tipo.value === 'ninguno';
+            valor.disabled = ninguno;
+            if (ninguno) valor.value = '0';
             mon.disabled = tipo.value !== 'fijo';
             valor.max = tipo.value === 'porcentaje' ? '100' : '999999999999';
           };
           tipo.addEventListener('change', sync);
           sync();
-          return () => ({ tipo: tipo.value, valor: tipo.value === 'ninguno' ? '0' : (valor.value || '0'), moneda: tipo.value === 'fijo' ? mon.value : 'GTQ' });
+          const leer = () => ({ tipo: tipo.value, valor: tipo.value === 'ninguno' ? '0' : (valor.value || '0'), moneda: tipo.value === 'fijo' ? mon.value : 'GTQ' });
+          leer.campos = { tipo, valor, mon };
+          return leer;
         };
+
+        let renderSelectorCatalogo = () => {};
 
         const agregar = p => {
           if (lineas.filter(l => !l.quitada).length >= 20) throw new Error('Máximo veinte equipos por cotización.');
@@ -1738,37 +1864,41 @@ export class AdminView {
           const datosMaquina = this.elemento('div', 'ancho-completo');
           grupo.append(datosMaquina);
 
-          if (actual) {
-            const cabProd = this.elemento('div', 'partida-cabecera ancho-completo');
-            const src = actual.imagen_url || (Array.isArray(actual.imagenes) ? actual.imagenes[0] : '');
+          let cabProd = null;
+          const renderCabeceraProducto = prod => {
+            if (!prod || !cabProd) return;
+            cabProd.replaceChildren();
+            const src = prod.imagen_url || (Array.isArray(prod.imagenes) ? prod.imagenes[0] : '');
             if (src) {
-              const img = this.elemento('img', 'inventario-foto'); img.src = src; img.alt = actual.nombre; img.loading = 'lazy';
+              const img = this.elemento('img', 'inventario-foto'); img.src = src; img.alt = prod.nombre; img.loading = 'lazy';
               img.onerror = () => img.remove();
               cabProd.append(img);
             }
             const infoProd = this.elemento('div');
-            const pr = preciosProducto(actual);
+            const pr = preciosProducto(prod);
             const refTxt = p.precio_original != null ? moneda(p.precio_original) : pr.vigente != null ? moneda(pr.vigente) : 'A consultar';
-            const disp = disponibilidadProducto(actual);
+            const disp = disponibilidadProducto(prod);
+            const chipsPr = this.elemento('div', 'chips-rapidos');
+            for (const [et, val] of [
+              ['Normal', pr.normal],
+              ['Preventa', prod.precio_especial],
+              ['Oferta', prod.precio_oferta]
+            ]) {
+              if (val == null || Number(val) <= 0) continue;
+              const ch = this.elemento('button', 'secundario btn-compacto', `${et}: ${moneda(val)}`);
+              ch.type = 'button';
+              ch.onclick = () => { precio.value = String(val); calcular(); };
+              chipsPr.append(ch);
+            }
             infoProd.append(
-              this.elemento('p', 'ayuda', `Ref. catálogo: ${refTxt} · ${disp.texto} · Existencias actuales: ${actual.existencias ?? 0}`),
-              (() => {
-                const chipsPr = this.elemento('div', 'chips-rapidos');
-                for (const [et, val] of [
-                  ['Normal', pr.normal],
-                  ['Preventa', actual.precio_especial],
-                  ['Oferta', actual.precio_oferta]
-                ]) {
-                  if (val == null || Number(val) <= 0) continue;
-                  const ch = this.elemento('button', 'secundario btn-compacto', `${et}: ${moneda(val)}`);
-                  ch.type = 'button';
-                  ch.onclick = () => { precio.value = String(val); calcular(); };
-                  chipsPr.append(ch);
-                }
-                return chipsPr;
-              })()
+              this.elemento('p', 'ayuda', `Ref. catálogo: ${refTxt} · ${disp.texto} · Existencias actuales: ${prod.existencias ?? 0}`),
+              chipsPr
             );
             cabProd.append(infoProd);
+          };
+
+          if (actual) {
+            cabProd = this.elemento('div', 'partida-cabecera ancho-completo');
             grupo.append(cabProd);
           }
 
@@ -1805,6 +1935,7 @@ export class AdminView {
           } else {
             const renderDatosCatalogo = prod => {
               const fAct = this.datosMaquinaCotizada(datosMaquina, p, prod);
+              if (prod && fAct.nombre) leyenda.textContent = fAct.nombre;
               if (prod && fAct.campos.some(([, valor]) => !valor)) {
                 const pieFalt = this.elemento('div', 'ficha-maquina-aviso');
                 pieFalt.append(
@@ -1819,7 +1950,9 @@ export class AdminView {
               datosMaquina.partidaCotizada = p;
               datosMaquina.alRefrescarProducto = prod => {
                 linea.actual = prod || linea.actual;
+                if (prod) renderCabeceraProducto(prod);
                 renderDatosCatalogo(prod);
+                renderSelectorCatalogo();
               };
             }
             renderDatosCatalogo(actual);
@@ -1830,6 +1963,7 @@ export class AdminView {
           const precioInicial = p.precio != null && p.precio !== '' ? p.precio : (actual && precioProducto(actual) != null ? precioProducto(actual) : '');
           const precio = this.campo(grupo, 'precio', 'Precio unitario ofrecido (GTQ)', 'number', precioInicial);
           Object.assign(precio, { min: '.01', max: 9999999999, step: '.01', required: true });
+          if (actual) renderCabeceraProducto(actual);
 
           const leerDesc = descuentoUI(grupo, 'individual', p.descuento);
           const pieLinea = this.elemento('div', 'partida-pie ancho-completo');
@@ -1838,6 +1972,7 @@ export class AdminView {
             linea.quitada = true;
             grupo.remove();
             vacioPartidas.hidden = lineas.some(l => !l.quitada);
+            renderSelectorCatalogo();
             calcular();
           }, 'peligro btn-compacto');
           pieLinea.append(netoLabel, btnQuitar);
@@ -1849,15 +1984,28 @@ export class AdminView {
           contenedor.append(grupo);
         };
 
-        const renderSelectorCatalogo = () => {
-          const q = normalizarBusqueda(busqMaq.value);
+        renderSelectorCatalogo = () => {
+          const palabras = normalizarBusqueda(busqMaq.value).split(' ').filter(Boolean);
           const m = filtroMarca.value;
           const cat = filtroCat.value;
-          const items = (this.productos || []).filter(p =>
-            (!m || p.marca === m) &&
-            (!cat || p.categoria === cat) &&
-            (!q || normalizarBusqueda([p.nombre, p.marca, p.categoria, p.modelo].join(' ')).includes(q))
-          );
+          const cantPorProd = new Map();
+          for (const l of lineas) {
+            if (!l.quitada && l.p.producto_id != null) {
+              const k = String(l.p.producto_id);
+              cantPorProd.set(k, (cantPorProd.get(k) || 0) + (Number(l.cantidad.value) || 1));
+            }
+          }
+          const items = (this.productos || [])
+            .filter(p =>
+              (!m || p.marca === m) &&
+              (!cat || p.categoria === cat) &&
+              (!palabras.length || (() => {
+                const contenido = textoBusquedaProducto(p);
+                return palabras.every(pal => contenido.includes(pal));
+              })())
+            )
+            .slice()
+            .sort((a, b) => prioridadCatalogo(a) - prioridadCatalogo(b));
           listaCatalogo.replaceChildren();
           if (!items.length) {
             listaCatalogo.append(this.elemento('p', 'ayuda', 'No hay máquinas en el catálogo con estos filtros.'));
@@ -1893,7 +2041,12 @@ export class AdminView {
                 pr.vigente == null ? 'Precio a consultar' : moneda(pr.vigente)
               ].filter(Boolean).join(' · '))
             );
-            const btnAgregar = this.elemento('button', 'secundario btn-compacto', '+ Agregar');
+            const cantEnLista = cantPorProd.get(String(p.id)) || 0;
+            const btnAgregar = this.elemento(
+              'button',
+              cantEnLista ? 'secundario btn-compacto en-lista' : 'secundario btn-compacto',
+              cantEnLista ? `+1 (en lista: ${cantEnLista})` : '+ Agregar'
+            );
             btnAgregar.type = 'button';
             btnAgregar.onclick = () => {
               try {
@@ -1905,6 +2058,7 @@ export class AdminView {
                 } else {
                   agregar({ producto_id: p.id, nombre: p.nombre, descripcion: p.descripcion || '', cantidad: 1 });
                 }
+                renderSelectorCatalogo();
                 calcular();
               } catch (err) { this.notificar(err.message, true); }
             };
@@ -1912,7 +2066,6 @@ export class AdminView {
             listaCatalogo.append(fila);
           }
         };
-        renderSelectorCatalogo();
         busqMaq.oninput = renderSelectorCatalogo;
         filtroMarca.onchange = renderSelectorCatalogo;
         filtroCat.onchange = renderSelectorCatalogo;
@@ -1933,6 +2086,7 @@ export class AdminView {
               }]
             : solicitud?.solicitud_productos || [];
         fuentes.forEach(agregar);
+        renderSelectorCatalogo();
 
         // === BLOQUE 4: DESCUENTO GENERAL Y COSTOS ADICIONALES (OPCIONAL DESPLEGABLE) ===
         const tieneOpcionales = Boolean(
@@ -1942,9 +2096,10 @@ export class AdminView {
         const detGeneral = this.elemento('details', 'paso-desplegable');
         detGeneral.open = tieneOpcionales;
         const sumGen = this.elemento('summary');
+        const badgeOpcGen = this.elemento('span', 'paso-badge-opc', tieneOpcionales ? 'Con ajustes activos' : 'Opcional · abrir si aplica');
         sumGen.append(
           this.elemento('span', '', '4. Descuento general y costos adicionales'),
-          this.elemento('span', 'paso-badge-opc', tieneOpcionales ? 'Con ajustes activos' : 'Opcional · abrir si aplica')
+          badgeOpcGen
         );
         const cuerpoGen = this.elemento('div', 'paso-desplegable-cuerpo');
         const gridGen = this.elemento('div', 'campos');
@@ -1986,13 +2141,20 @@ export class AdminView {
         const monedaDoc = this.campo(gridCond, 'moneda', 'Moneda del documento', 'select', ajustes.moneda || 'GTQ', [['GTQ', 'Quetzales (GTQ)'], ['USD', 'Dólares estadounidenses (USD)']]);
         const tasa = this.campo(gridCond, 'tipo_cambio', 'Tipo de cambio manual (GTQ por USD 1.00)', 'number', ajustes.tipo_cambio && Number(ajustes.tipo_cambio) > 0 ? ajustes.tipo_cambio : '');
         tasa.min = '.000001'; tasa.step = '.000001'; tasa.placeholder = 'Ej. 7.70';
+        const barraTasaSug = this.elemento('div', 'chips-rapidos');
+        barraTasaSug.hidden = true;
+        tasa.closest?.('label')?.append(barraTasaSug);
+
         const motivo = this.campo(gridCond, 'motivo', 'Motivo de la cotización', 'select', documento?.motivo || 'compra', [['compra', 'Compra directa'], ['credito', 'Trámite de crédito']]);
-        const vigenciaSugerida = documento?.vence_en || new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Guatemala', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(Date.now() + 15 * 86400000));
+        const vigenciaSugerida = documento?.vence_en || fechaMas15Dias();
         const vence = this.campo(gridCond, 'vence_en', 'Válida hasta (obligatoria para aprobar)', 'date', vigenciaSugerida);
         const notas = this.campo(gridCond, 'notas', 'Condiciones comerciales y observaciones (obligatorias para aprobar)', 'textarea', notasIniciales);
         notas.maxLength = 5000; notas.rows = 4;
         notas.placeholder = 'Incluye forma de pago, anticipo y saldo, tiempo de entrega, disponibilidad o condiciones de preventa…';
-        cond.append(gridCond, this.elemento('p', 'ayuda', 'El tipo de cambio se ingresa manualmente y queda congelado en esta cotización.'));
+        const avisoVence = this.elemento('p', 'alerta-comercial');
+        avisoVence.hidden = true;
+        const ayudaMoneda = this.elemento('p', 'ayuda', 'Los precios por equipo se ingresan en GTQ. El tipo de cambio solo se solicita si cotizas o aplicas ajustes en USD.');
+        cond.append(gridCond, avisoVence, ayudaMoneda);
 
         const chipsCond = this.elemento('div', 'chips-rapidos');
         for (const [et, textoPlantilla] of [
@@ -2013,13 +2175,58 @@ export class AdminView {
         cond.append(chipsCond);
         colIzq.append(cond);
 
-        // === BLOQUE 7 (COLUMNA DERECHA FIJA): RESUMEN EN VIVO + PDF + ACCIONES ===
+        const requiereTipoCambio = () => {
+          if (monedaDoc.value === 'USD') return true;
+          const dg = leerGeneral();
+          if (dg.tipo === 'fijo' && dg.moneda === 'USD') return true;
+          if (lineas.some(l => !l.quitada && (() => { const d = l.leerDesc(); return d.tipo === 'fijo' && d.moneda === 'USD'; })())) return true;
+          if (cargos.some(c => !c.quitado && c.mon.value === 'USD')) return true;
+          return false;
+        };
+
+        const leerUltimaTasaSesion = () => {
+          try {
+            const v = sessionStorage.getItem('fitgear.ultimo_tipo_cambio') || '';
+            return /^\d{1,6}(\.\d{1,6})?$/.test(v) && Number(v) > 0 ? v : '';
+          } catch { return ''; }
+        };
+        const guardarUltimaTasaSesion = v => {
+          try { if (/^\d{1,6}(\.\d{1,6})?$/.test(v) && Number(v) > 0) sessionStorage.setItem('fitgear.ultimo_tipo_cambio', v); } catch {}
+        };
+
+        const syncTipoCambioUI = () => {
+          const nec = requiereTipoCambio();
+          tasa.disabled = !nec;
+          barraTasaSug.replaceChildren();
+          const ult = leerUltimaTasaSesion();
+          if (nec && !tasa.value.trim() && ult) {
+            barraTasaSug.hidden = false;
+            const chTasa = this.elemento('button', 'secundario btn-compacto', `Usar último: Q ${ult}`);
+            chTasa.type = 'button';
+            chTasa.onclick = () => { tasa.value = ult; calcular(); };
+            barraTasaSug.append(chTasa);
+          } else {
+            barraTasaSug.hidden = true;
+          }
+          if (nec && tasa.value.trim()) guardarUltimaTasaSesion(tasa.value.trim());
+        };
+        monedaDoc.addEventListener('change', () => {
+          syncTipoCambioUI();
+          if (monedaDoc.value === 'USD' && !tasa.value.trim()) tasa.focus?.();
+        });
+
+        // === BLOQUE 7 (COLUMNA DERECHA FIJA): RESUMEN EN VIVO + CHECKLIST + PDF + ACCIONES ===
         colDer.append(this.elemento('span', 'admin-etiqueta', 'RESUMEN EN TIEMPO REAL'));
         const resumen = this.elemento('div', 'resumen-financiero');
         resumen.setAttribute('aria-live', 'polite');
+        const checklistAprob = this.elemento('div', 'cotizacion-checklist');
         const frame = this.elemento('iframe', 'pdf-cotizacion');
         frame.title = 'Vista previa de cotización sin aprobación';
         frame.hidden = true;
+        const btnAbrirPrevia = this.elemento('a', 'boton-enlace-previa', 'Abrir vista previa en nueva pestaña');
+        btnAbrirPrevia.target = '_blank';
+        btnAbrirPrevia.rel = 'noopener noreferrer';
+        btnAbrirPrevia.hidden = true;
 
         let urlPrevia = null, vistaConfirmada = '', selloVista = '';
         const componerNotas = () => {
@@ -2032,6 +2239,7 @@ export class AdminView {
         const leer = () => {
           const cid = Number(elegido.value);
           if (!cid) throw new Error('Selecciona un cliente existente o registra uno nuevo primero.');
+          const usaUsd = requiereTipoCambio();
           return {
             cliente_id: cid,
             solicitud_id: solicitud?.id ?? documento?.solicitud_id ?? null,
@@ -2040,23 +2248,89 @@ export class AdminView {
             vence_en: vence.value,
             notas: componerNotas(),
             moneda: monedaDoc.value,
-            tipo_cambio: tasa.value || '0',
+            tipo_cambio: usaUsd ? (String(tasa.value ?? '').trim() || '0') : '0',
             descuento_general: leerGeneral(),
-            cargos: cargos.filter(x => !x.quitado).map(x => ({ descripcion: x.desc.value, importe: x.imp.value || '0', moneda: x.mon.value })),
+            cargos: cargos.filter(x => !x.quitado).map(x => ({ descripcion: x.desc.value, importe: String(x.imp.value ?? '').trim() || '0', moneda: x.mon.value })),
             items: lineas.filter(l => !l.quitada).map(l => ({
               producto_id: l.p.producto_id ?? null,
               nombre: l.campoNombre ? l.campoNombre.value.trim() : (l.p.nombre_producto || l.p.nombre),
               descripcion: l.leerDescripcion ? l.leerDescripcion() : (l.p.descripcion || ''),
               cantidad: Number(l.cantidad.value),
-              precio: l.precio.value,
+              precio: String(l.precio.value ?? '').trim(),
               descuento: l.leerDesc()
             }))
           };
         };
 
-        const btnPrevia = this.boton('1. Vista previa del PDF', async () => {
+        const validarEntradaConFoco = ({ exigirAprobacion = false } = {}) => {
+          if (!Number(elegido.value)) {
+            enfocarCampo(elegido);
+            throw new Error('Selecciona un cliente existente o registra uno nuevo primero.');
+          }
+          if (!bloqueado && !this.cliente(elegido.value)?.telefono) {
+            enfocarCampo(elegido);
+            throw new Error('El cliente seleccionado no tiene teléfono registrado. Complétalo antes de guardar la cotización.');
+          }
+          const activas = lineas.filter(l => !l.quitada);
+          if (!activas.length) {
+            enfocarCampo(busqMaq);
+            throw new Error('Agrega al menos un equipo del catálogo o bajo pedido.');
+          }
+          for (const [idx, l] of activas.entries()) {
+            const nombreEq = l.campoNombre ? l.campoNombre.value.trim() : (l.p.nombre_producto || l.p.nombre || `Equipo #${idx + 1}`);
+            if (l.campoNombre && !nombreEq) {
+              enfocarCampo(l.campoNombre);
+              throw new Error(`Indica el nombre del equipo personalizado #${idx + 1}.`);
+            }
+            if (!/^\d{1,3}$/.test(String(l.cantidad.value)) || Number(l.cantidad.value) < 1) {
+              enfocarCampo(l.cantidad);
+              throw new Error(`Indica una cantidad válida (1 a 999) para «${nombreEq}».`);
+            }
+            const precioTxt = String(l.precio.value ?? '').trim();
+            if (!precioTxt || !/^\d{1,12}(\.\d{1,2})?$/.test(precioTxt) || Number(precioTxt) <= 0) {
+              enfocarCampo(l.precio);
+              throw new Error(`Completa un precio unitario válido (GTQ) para «${nombreEq}».`);
+            }
+          }
+          for (const c of cargos.filter(x => !x.quitado)) {
+            if (!c.desc.value.trim()) {
+              enfocarCampo(c.desc);
+              throw new Error('Describe cada cargo adicional o quita los vacíos.');
+            }
+            if (!/^\d{1,12}(\.\d{1,2})?$/.test(String(c.imp.value ?? '').trim() || '0')) {
+              enfocarCampo(c.imp);
+              throw new Error(`Revisa el importe del cargo «${c.desc.value.trim()}».`);
+            }
+          }
+          if (requiereTipoCambio() && (!String(tasa.value ?? '').trim() || Number(tasa.value) <= 0)) {
+            enfocarCampo(tasa);
+            throw new Error('Indica el tipo de cambio manual (GTQ por USD 1.00) para cotizar en USD.');
+          }
           const entrada = leer();
-          calcularCotizacion(entrada);
+          try {
+            calcularCotizacion(entrada);
+          } catch (err) {
+            if (/descuento/i.test(err.message)) enfocarCampo(detGeneral);
+            throw err;
+          }
+          if (exigirAprobacion) {
+            const hoy = hoyGT();
+            if (!vence.value || vence.value < hoy) {
+              enfocarCampo(vence);
+              throw new Error('Indica una fecha de vigencia igual o posterior a hoy antes de aprobar.');
+            }
+            if (!notas.value.trim()) {
+              enfocarCampo(notas);
+              throw new Error('Escribe las condiciones comerciales antes de aprobar la cotización.');
+            }
+          }
+          return entrada;
+        };
+
+        const ayudaAprob = this.elemento('p', 'ayuda ayuda-aprobacion', 'Genera primero la vista previa (paso 1) para habilitar la aprobación.');
+
+        const btnPrevia = this.boton('1. Vista previa del PDF', async () => {
+          const entrada = validarEntradaConFoco({ exigirAprobacion: false });
           const huella = JSON.stringify(entrada);
           const doc = await this.onComercial('previa-cotizacion', entrada);
           if (huella !== JSON.stringify(leer())) throw new Error('Los datos cambiaron. Actualiza la vista previa.');
@@ -2066,9 +2340,15 @@ export class AdminView {
           urlPrevia = URL.createObjectURL(blob);
           frame.src = urlPrevia;
           frame.hidden = false;
+          btnAbrirPrevia.href = urlPrevia;
+          btnAbrirPrevia.hidden = false;
           vistaConfirmada = huella;
           selloVista = doc.huella_previa;
+          const listoAprobar = Boolean(vence.value && vence.value >= hoyGT() && notas.value.trim());
           btnAprobar.disabled = false;
+          ayudaAprob.textContent = listoAprobar
+            ? 'Vista previa lista. Ya puedes aprobar y generar el PDF oficial.'
+            : 'Vista previa lista. Para aprobar necesitarás vigencia válida y condiciones comerciales.';
           this.notificar('Vista previa generada. Revisa el documento antes de aprobar.');
         }, 'secundario ancho-btn');
 
@@ -2077,7 +2357,8 @@ export class AdminView {
         btnAprobar.disabled = true;
         btnAprobar.onclick = () => {
           try {
-            if (vistaConfirmada !== JSON.stringify(leer())) {
+            const entrada = validarEntradaConFoco({ exigirAprobacion: true });
+            if (vistaConfirmada !== JSON.stringify(entrada)) {
               this.notificar('Actualiza la vista previa antes de aprobar.', true);
               return;
             }
@@ -2089,9 +2370,75 @@ export class AdminView {
           form.requestSubmit();
         };
 
+        // Barra compacta móvil de total en vivo (visible <= 1024px)
+        const barraMovilCot = this.elemento('div', 'cotizacion-barra-movil');
+        const infoMovilCot = this.elemento('div', 'cotizacion-barra-movil-info');
+        const totalMovilCot = this.elemento('strong', 'tabular', 'Pendiente');
+        const metaMovilCot = this.elemento('span', 'ayuda', '0 equipos');
+        infoMovilCot.append(metaMovilCot, totalMovilCot);
+        const btnIrResumen = this.elemento('button', 'btn-dorado btn-compacto', 'Ver resumen');
+        btnIrResumen.type = 'button';
+        btnIrResumen.onclick = () => colDer.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+        barraMovilCot.append(infoMovilCot, btnIrResumen);
+        raiz.append(barraMovilCot);
+
+        const actualizarEstadoBloques = (activas, f = null) => {
+          leyendaPartidas.textContent = activas.length
+            ? `3. Equipos incluidos en la cotización (${activas.length})`
+            : '3. Equipos incluidos en la cotización';
+
+          // Badge dinámico de Bloque 4 (A9)
+          const dg = leerGeneral();
+          const tieneDescGen = dg.tipo !== 'ninguno' && Number(dg.valor || 0) > 0;
+          const nCargos = cargos.filter(x => !x.quitado).length;
+          if (tieneDescGen && nCargos) badgeOpcGen.textContent = `Descuento y ${nCargos} cargo${nCargos === 1 ? '' : 's'} activo${nCargos === 1 ? '' : 's'}`;
+          else if (tieneDescGen) badgeOpcGen.textContent = 'Descuento general activo';
+          else if (nCargos) badgeOpcGen.textContent = `${nCargos} cargo${nCargos === 1 ? '' : 's'} adicional${nCargos === 1 ? '' : 'es'}`;
+          else badgeOpcGen.textContent = 'Opcional · sin ajustes';
+
+          // Aviso de vigencia vencida (A5)
+          const hoy = hoyGT();
+          const vencida = Boolean(vence.value && vence.value < hoy);
+          avisoVence.replaceChildren();
+          if (vencida) {
+            avisoVence.hidden = false;
+            const btnRenovar = this.elemento('button', 'secundario btn-compacto', 'Renovar +15 días');
+            btnRenovar.type = 'button';
+            btnRenovar.onclick = () => { vence.value = fechaMas15Dias(); calcular(); };
+            avisoVence.append(
+              document.createTextNode('La fecha de vigencia ya está vencida; no se podrá aprobar hasta actualizarla. '),
+              btnRenovar
+            );
+          } else {
+            avisoVence.hidden = true;
+          }
+
+          // Checklist de requisitos en el panel derecho (A5)
+          const cliOk = Boolean(Number(elegido.value) && (bloqueado || this.cliente(elegido.value)?.telefono));
+          const eqOk = Boolean(f && activas.length);
+          const condOk = Boolean(vence.value && vence.value >= hoy && notas.value.trim());
+          checklistAprob.replaceChildren();
+          for (const [ok, texto] of [
+            [cliOk, 'Cliente listo'],
+            [eqOk, 'Equipos y totales'],
+            [condOk, 'Vigencia y condiciones']
+          ]) {
+            const chip = this.elemento('span', `cot-check-item ${ok ? 'ok' : 'pend'}`, `${ok ? '✓' : '•'} ${texto}`);
+            checklistAprob.append(chip);
+          }
+
+          // Barra móvil compacta (A8)
+          const unidades = activas.reduce((s, l) => s + (Number(l.cantidad.value) || 0), 0);
+          metaMovilCot.textContent = `${activas.length} equipo${activas.length === 1 ? '' : 's'} · ${unidades} ud.`;
+          totalMovilCot.textContent = f ? formatoImporte(f.total_documento, f.moneda) : 'Completa datos';
+        };
+
         const calcular = () => {
-          aprobar = false; vistaConfirmada = ''; selloVista = ''; btnAprobar.disabled = true; frame.hidden = true;
+          aprobar = false; vistaConfirmada = ''; selloVista = ''; btnAprobar.disabled = true;
+          frame.hidden = true; btnAbrirPrevia.hidden = true; btnAbrirPrevia.removeAttribute('href');
+          ayudaAprob.textContent = 'Genera primero la vista previa (paso 1) para habilitar la aprobación.';
           if (urlPrevia) { URL.revokeObjectURL(urlPrevia); urlPrevia = null; frame.removeAttribute('src'); }
+          syncTipoCambioUI();
           const activas = lineas.filter(l => !l.quitada);
           try {
             const entrada = leer();
@@ -2099,39 +2446,50 @@ export class AdminView {
             const unidades = activas.reduce((s, l) => s + (Number(l.cantidad.value) || 0), 0);
             activas.forEach((l, i) => {
               const det = f.partidas[i];
-              l.netoLabel.textContent = det ? `Neto partida: ${formatoImporte(det.neto_gtq)}` : '';
+              if (!det) { l.netoLabel.textContent = ''; return; }
+              const eqUsd = f.moneda === 'USD' && f.tipo_cambio
+                ? ` (≈ ${formatoImporte(convertirImporteGTQ(det.neto_gtq, f.tipo_cambio), 'USD')})`
+                : '';
+              l.netoLabel.textContent = `Neto partida: ${formatoImporte(det.neto_gtq)}${eqUsd}`;
             });
             this.resumenFinanciero(resumen, f, { productos: activas.length, unidades });
+            actualizarEstadoBloques(activas, f);
           } catch (err) {
             activas.forEach(l => { l.netoLabel.textContent = ''; });
             resumen.textContent = err.message;
+            actualizarEstadoBloques(activas, null);
           }
         };
 
-        colDer.append(resumen, btnPrevia, frame, btnAprobar);
+        colDer.append(resumen, checklistAprob, btnPrevia, frame, btnAbrirPrevia, btnAprobar, ayudaAprob);
         const esAuxiliar = e => Boolean(
           e.target.closest('.panel-nuevo-cliente') ||
           ['buscar_cliente_cot', 'buscar_maq_cot', 'marca_maq_cot', 'cat_maq_cot'].includes(e.target.name)
         );
-        form.addEventListener('input', e => { if (!esAuxiliar(e)) calcular(); });
-        form.addEventListener('change', e => { if (!esAuxiliar(e)) calcular(); });
+        form.addEventListener('input', e => {
+          if (esAuxiliar(e)) return;
+          if (e.target.name === 'cantidad') renderSelectorCatalogo();
+          calcular();
+        });
+        form.addEventListener('change', e => {
+          if (esAuxiliar(e)) return;
+          if (e.target.name === 'cantidad') renderSelectorCatalogo();
+          calcular();
+        });
+        calcularListo = true;
         calcular();
-        const refrescarClientes = () => poblarClientes(elegido.value || clienteIdInicial);
+        const refrescarClientes = () => poblarClientes(elegido.value || clienteIdInicial, { forzarCalculo: true });
+        const refrescarCatalogo = () => renderSelectorCatalogo();
         this.alActualizarComercial = refrescarClientes;
+        this.alActualizarProductos = refrescarCatalogo;
         queueMicrotask(() => form.closest('dialog')?.addEventListener('close', () => {
           if (urlPrevia) URL.revokeObjectURL(urlPrevia);
           if (this.alActualizarComercial === refrescarClientes) this.alActualizarComercial = null;
+          if (this.alActualizarProductos === refrescarCatalogo) this.alActualizarProductos = null;
         }));
 
         return () => {
-          const d = leer();
-          calcularCotizacion(d);
-          if (!bloqueado && !this.cliente(d.cliente_id)?.telefono) {
-            throw new Error('El cliente seleccionado no tiene teléfono registrado. Complétalo antes de guardar la cotización.');
-          }
-          if (aprobar && (!d.vence_en || !notas.value.trim())) {
-            throw new Error('Indica la vigencia y las condiciones comerciales antes de aprobar.');
-          }
+          const d = validarEntradaConFoco({ exigirAprobacion: aprobar });
           const huella = JSON.stringify({ ...d, aprobar });
           if (ultimaHuella !== huella) { clave = crypto.randomUUID(); ultimaHuella = huella; }
           return { ...d, clave, aprobar, ...(aprobar ? { huella_previa: selloVista } : {}) };

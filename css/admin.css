@@ -122,6 +122,7 @@ input, select, textarea {
   border-radius: var(--radio-sm);
   background: #ffffff;
   color: var(--texto);
+  font-weight: 500;
   transition: border-color var(--transicion), box-shadow var(--transicion);
 }
 
@@ -1113,6 +1114,44 @@ dialog::backdrop { background: rgba(15, 32, 31, 0.42); backdrop-filter: blur(3px
 .paso-desplegable-cuerpo { padding: 4px 0 16px; }
 
 .pdf-cotizacion { width: 100%; height: 420px; border: 1px solid var(--borde-fuerte); border-radius: var(--radio-sm); background: #fff; }
+.boton-enlace-previa {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: var(--radio-sm);
+  border: 1px solid var(--borde-fuerte);
+  background: var(--surface-2);
+  color: var(--turquesa);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  transition: background var(--transicion), border-color var(--transicion);
+}
+.boton-enlace-previa:hover { background: var(--surface-hover); border-color: var(--turquesa); }
+.boton-enlace-previa[hidden] { display: none; }
+
+.cotizacion-checklist { display: flex; flex-wrap: wrap; gap: 6px; }
+.cot-check-item {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.cot-check-item.ok { background: var(--exito-fondo); color: #13693d; border: 1px solid #b8e6cd; }
+.cot-check-item.pend { background: var(--surface-2); color: var(--texto-tenue); border: 1px solid var(--borde); }
+.ayuda-aprobacion { font-size: 12px; line-height: 1.4; }
+.campo-error { border-color: var(--rojo) !important; box-shadow: 0 0 0 3px rgba(185, 28, 28, 0.14) !important; }
+.catalogo-selector-item button.en-lista {
+  background: var(--turquesa-suave);
+  color: var(--turquesa);
+  border-color: var(--turquesa);
+}
+.cotizacion-barra-movil { display: none; }
 .guardar-formulario { width: 100%; margin-top: 4px; }
 
 .aviso-dialogo { margin: 4px 0 0; padding: 9px 12px; border-radius: var(--radio-sm); font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
@@ -1326,6 +1365,23 @@ dialog::backdrop { background: rgba(15, 32, 31, 0.42); backdrop-filter: blur(3px
   .dashboard-grid { grid-template-columns: minmax(0, 1fr); }
   .cotizacion-editor-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .cotizacion-panel-derecho { position: static; border-top: 3px solid var(--turquesa); }
+  .cotizacion-barra-movil {
+    position: sticky;
+    bottom: 0;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 12px;
+    padding: 10px 14px;
+    background: var(--bg-elevado);
+    border: 1px solid var(--borde-fuerte);
+    border-radius: var(--radio-sm);
+    box-shadow: var(--sombra);
+  }
+  .cotizacion-barra-movil-info { display: flex; flex-direction: column; min-width: 0; }
+  .cotizacion-barra-movil-info strong { font-size: 15px; color: var(--turquesa); }
   .filtros-clientes-secundarios { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 

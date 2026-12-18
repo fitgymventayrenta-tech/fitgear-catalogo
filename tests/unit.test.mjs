@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { AdminModel } from '../admin/model.js';
 import { AdminController } from '../admin/controller.js';
+import { AdminView } from '../admin/view.js';
 import { CatalogoView, ProductoModel } from '../js/catalogo.js';
 import {
   estadoAtencion,
@@ -341,11 +342,14 @@ test('PDF valida documento, genera carta multipágina con xref válido y calcula
   for (const cambio of [{ estado: 'pendiente' }, { estado: 'borrador' }, { total: 30.74 }, { items: [{ nombre: 'QA', precio: null, cantidad: 1 }] }, { items: [{ nombre: 'QA', precio: -1, cantidad: 1 }] }, { items: [{ nombre: 'QA', precio: 1, cantidad: 1.5 }] }]) {
     assert.throws(() => validarDocumento({ ...doc(), ...cambio }));
   }
-  const c = doc(); c.items[0].descripcion = 'Máquina profesional de prueba. '.repeat(150);
+  const c = doc();
+  c.items[0].descripcion = 'Especificación técnica extensa que no debe imprimirse en el PDF.';
+  c.notas = 'Condición comercial detallada de prueba para paginación. '.repeat(150);
   const jpg1px = { width: 1, height: 1, bytes: new Uint8Array([255, 216, 255, 217]) };
   const s = Buffer.from(await crearPDF(c, jpg1px, false, { fotos: { 'idx:0': jpg1px }, marcas: { 'idx:0': 'Hammer Strength' }, direccion: 'Zona 10, Guatemala' }).arrayBuffer()).toString('latin1');
   assert.match(s, /^%PDF-1.4/); assert.match(s, /MediaBox \[0 0 612 792\]/); assert.match(s, /\/Count [2-9]/);
   assert.ok(s.includes('Prensa \\(QA\\)')); assert.ok(s.includes('Hammer Strength')); assert.ok(s.includes('Zona 10, Guatemala')); assert.ok(s.includes('/Foto1 Do'));
+  assert.equal(s.includes('Especificaci'), false);
   assert.ok(s.includes(numeroCotizacion(c))); assert.ok(s.includes('APROBADA POR FITGEAR')); assert.ok(s.includes('no es factura'));
   const xref = Number(s.match(/startxref\n(\d+)/)[1]); assert.equal(s.slice(xref, xref + 4), 'xref');
   for (const m of s.matchAll(/(\d{10}) 00000 n /g)) assert.match(s.slice(Number(m[1]), Number(m[1]) + 20), /^\d+ 0 obj\n/);
@@ -590,28 +594,33 @@ test('fichaMaquinaCotizacion obtiene nombre, músculo, marca y serie sin inventa
   const fInc = fichaMaquinaCotizacion({ producto_id: 2, nombre: 'Glute Drive' }, { id: 2, nombre: 'Glute Drive', marca: 'Hammer Strength', area: '', modelo: '' });
   assert.deepEqual(fInc.valores, { grupo_muscular: '', marca: 'Hammer Strength', serie: '' });
 
-  // 4. PDF incluye las etiquetas obligatorias y valores reales / Sin registrar
+  // 4. PDF muestra exclusivamente nombre y marca por máquina (sin músculo, serie ni descripciones extensas)
   const jpg1px = { width: 1, height: 1, bytes: new Uint8Array([255, 216, 255, 217]) };
   const cot = {
     id: 99, numero: '00000000-0000-4000-8000-000000000099', creado_en: '2026-12-14T12:00:00Z',
     estado: 'aprobada', aprobada_en: '2026-12-14T12:05:00Z', automatica: false, motivo: 'compra',
     cliente_datos: { nombre: 'Cliente Prueba', telefono: '55112233' },
     items: [
-      { producto_id: 1, nombre: 'Linear Leg Press', cantidad: 1, precio: 27000 },
+      { producto_id: 1, nombre: 'Linear Leg Press', descripcion: 'Acero calibre 11 con recubrimiento electrostático', cantidad: 1, precio: 27000 },
       { producto_id: 2, nombre: 'Glute Drive', cantidad: 1, precio: 19000 }
     ],
     total: 46000
   };
   const pdfStr = Buffer.from(await crearPDF(cot, jpg1px, false, {
     productos: {
-      '1': { id: 1, nombre: 'Linear Leg Press', marca: 'Hammer Strength', area: 'Cuádriceps y glúteos', modelo: 'Plate Loaded' },
+      '1': { id: 1, nombre: 'Linear Leg Press', marca: 'Hammer Strength', area: 'Cuádriceps y glúteos', modelo: 'Plate Loaded', descripcion: 'Descripción larga del catálogo' },
       '2': { id: 2, nombre: 'Glute Drive', marca: 'Hammer Strength', area: '', modelo: '' }
     }
   }).arrayBuffer()).toString('latin1');
-  assert.ok(pdfStr.includes('Serie o l'));
-  assert.ok(pdfStr.includes('Plate Loaded'));
+  assert.ok(pdfStr.includes('Linear Leg Press'));
+  assert.ok(pdfStr.includes('Glute Drive'));
+  assert.ok(pdfStr.includes('Marca: '));
   assert.ok(pdfStr.includes('Hammer Strength'));
-  assert.ok(pdfStr.includes('Sin registrar'));
+  assert.equal(pdfStr.includes('Serie o l'), false);
+  assert.equal(pdfStr.includes('Plate Loaded'), false);
+  assert.equal(pdfStr.includes('grupo muscular'), false);
+  assert.equal(pdfStr.includes('Acero calibre 11'), false);
+  assert.equal(pdfStr.includes('Descripci'), false);
 });
 
 test('catálogo ordena por prioridad 1. En oferta, 2. Preventa, 3. Disponible, 4. Reservada sin estados contradictorios', () => {
@@ -672,4 +681,315 @@ test('catálogo ordena por prioridad 1. En oferta, 2. Preventa, 3. Disponible, 4
   vista.mostrarProductos(mezclado);
   assert.deepEqual(ordenRenderizado, [13, 10, 14]);
   assert.equal(vista.lista.children[0].className, 'grupo-marca');
+});
+
+test('cotización directa: Cliente seleccionado no se queda pegado al buscar, filtra multipalabra y registra cliente nuevo sin bloquear formulario', async () => {
+  const prevDoc = globalThis.document;
+  const crearNodo = (tag) => {
+    const listeners = new Map();
+    const nodo = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      name: '',
+      type: '',
+      value: '',
+      hidden: false,
+      disabled: false,
+      textContent: '',
+      dataset: {},
+      children: [],
+      parentNode: null,
+      classList: { add() {}, remove() {} },
+      setAttribute(k, v) { this[k] = v; },
+      removeAttribute(k) { delete this[k]; },
+      append(...xs) {
+        for (const x of xs) {
+          if (x && typeof x === 'object') x.parentNode = this;
+          this.children.push(x);
+        }
+      },
+      replaceChildren(...xs) {
+        this.children = [];
+        this.append(...xs);
+      },
+      addEventListener(ev, fn) {
+        const arr = listeners.get(ev) || [];
+        arr.push(fn);
+        listeners.set(ev, arr);
+      },
+      dispatch(ev, extra = {}) {
+        const e = { target: this, preventDefault() {}, ...extra };
+        for (const fn of listeners.get(ev) || []) fn(e);
+        if (ev === 'input' && this.oninput) this.oninput(e);
+        if (ev === 'change' && this.onchange) this.onchange(e);
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (sel === 'dialog' && cur.tagName === 'DIALOG') return cur;
+          if (sel === 'label' && cur.tagName === 'LABEL') return cur;
+          if (sel.startsWith('.') && cur.className.split(' ').includes(sel.slice(1))) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = n => {
+          if (!n || typeof n !== 'object' || !n.tagName) return;
+          const matchClass = sel.startsWith('.') && n.className.split(' ').includes(sel.slice(1));
+          const matchName = sel.startsWith('[name="') && n.name === sel.slice(7, -2);
+          const matchTag = !sel.startsWith('.') && !sel.startsWith('[') && sel.split(',').map(s => s.trim().toUpperCase()).includes(n.tagName);
+          if (matchClass || matchName || matchTag) out.push(n);
+          for (const c of n.children || []) walk(c);
+        };
+        walk(this);
+        return out;
+      },
+      showModal() {},
+      close() {},
+      remove() {},
+      focus() {},
+      click() { return this.onclick?.(); }
+    };
+    return nodo;
+  };
+
+  try {
+    globalThis.document = {
+      createElement: crearNodo,
+      createTextNode: t => ({ textContent: t })
+    };
+    const vista = Object.create(AdminView.prototype);
+    vista.panel = crearNodo('div');
+    vista.productos = [];
+    vista.comercial = {
+      clientes: [
+        { id: 3, nombre: 'Willy de la cruz', empresa: '', telefono: '35659518', correo: '' },
+        { id: 1, nombre: 'Ana Morales', empresa: 'Power Gym', telefono: '55112233', correo: 'ana@power.gt' },
+        { id: 2, nombre: 'Carlos Pérez', empresa: 'FitZone', telefono: '44998877', correo: 'carlos@fit.gt' }
+      ],
+      solicitudes: [], seguimientos: [], cotizaciones: [], ventas: [], pagos: []
+    };
+    vista.notificar = () => {};
+    vista.onComercial = async (accion, datos) => {
+      if (accion === 'cliente') {
+        const creado = { id: 99, ...datos };
+        vista.comercial.clientes = [creado, ...vista.comercial.clientes];
+        vista.alActualizarComercial?.();
+        return creado;
+      }
+      return null;
+    };
+
+    vista.formCotizacion();
+    const dialogo = vista.panel.children[0];
+    const buscar = dialogo.querySelector('[name="buscar_cliente_cot"]');
+    const sel = dialogo.querySelector('[name="cliente"]');
+    const panelNuevo = dialogo.querySelector('.panel-nuevo-cliente');
+    const ncCorreo = dialogo.querySelector('[name="nc_correo"]');
+    const ncNombre = dialogo.querySelector('[name="nc_nombre"]');
+    const ncTel = dialogo.querySelector('[name="nc_telefono"]');
+
+    // 1. No fuerza a Willy de la cruz al abrir cotización directa y ordena alfabéticamente
+    assert.equal(sel.value, '');
+    assert.deepEqual(sel.children.map(o => o.value), ['', '1', '2', '3']);
+
+    // 2. Inputs del registro inline están deshabilitados cuando el panel está oculto
+    assert.equal(panelNuevo.hidden, true);
+    assert.equal(ncCorreo.disabled, true);
+
+    // 3. Buscar por nombre filtra y selecciona la coincidencia real (no deja pegado a otro)
+    buscar.value = 'carlos';
+    buscar.dispatch('input');
+    assert.deepEqual(sel.children.map(o => o.value), ['2']);
+    assert.equal(sel.value, '2');
+
+    // 4. Limpiar búsqueda mantiene seleccionado a Carlos
+    buscar.value = '';
+    buscar.dispatch('input');
+    assert.equal(sel.value, '2');
+
+    // 5. Búsqueda multipalabra (nombre + teléfono) cambia automáticamente a Willy
+    buscar.value = 'willy 3565';
+    buscar.dispatch('input');
+    assert.deepEqual(sel.children.map(o => o.value), ['3']);
+    assert.equal(sel.value, '3');
+
+    // 6. Búsqueda sin coincidencias limpia la selección (no conserva a Willy pegado)
+    buscar.value = 'zzzzinexistente';
+    buscar.dispatch('input');
+    assert.deepEqual(sel.children.map(o => o.value), ['']);
+    assert.equal(sel.value, '');
+
+    // 7. Registro rápido inline: habilita inputs, crea cliente y lo selecciona automáticamente
+    const btnToggle = dialogo.querySelectorAll('button').find(b => b.textContent.includes('Registrar cliente nuevo'));
+    btnToggle.click();
+    assert.equal(panelNuevo.hidden, false);
+    assert.equal(ncCorreo.disabled, false);
+
+    ncNombre.value = 'Lucía Gómez';
+    ncTel.value = '55443322';
+    ncCorreo.value = 'lucia@gym.gt';
+    const btnGuardarCli = dialogo.querySelectorAll('button').find(b => b.textContent === 'Guardar y seleccionar cliente');
+    await btnGuardarCli.click();
+    assert.equal(sel.value, '99');
+    assert.equal(panelNuevo.hidden, true);
+    assert.equal(ncCorreo.disabled, true);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('auditoría cotizador A1-A9: NIT en tarjeta PDF, precio vacío claro, USD guiado, vigencia vencida, buscador inteligente y Bloque 4', async () => {
+  // A1: NIT extraído de notas -> aparece en tarjeta cliente del PDF (y cf -> CF) sin duplicar en observaciones
+  const jpg1px = { width: 1, height: 1, bytes: new Uint8Array([255, 216, 255, 217]) };
+  const cotNit = {
+    id: 101, numero: '00000000-0000-4000-8000-000000000101', creado_en: '2026-12-18T12:00:00Z',
+    estado: 'aprobada', aprobada_en: '2026-12-18T12:05:00Z', automatica: false, motivo: 'compra',
+    cliente_datos: { nombre: 'Cliente NIT', telefono: '55112233' },
+    notas: 'NIT: cf\nForma de pago: transferencia bancaria.',
+    items: [{ nombre: 'Prensa', cantidad: 1, precio: 10000 }],
+    total: 10000
+  };
+  const pdfNit = Buffer.from(await crearPDF(cotNit, jpg1px, false).arrayBuffer()).toString('latin1');
+  assert.ok(pdfNit.includes('NIT: CF'));
+  assert.equal(pdfNit.includes('NIT: cf'), false);
+  assert.ok(pdfNit.includes('Forma de pago: transferencia bancaria.'));
+
+  // A3: precio vacío indica claramente el nombre del equipo pendiente
+  assert.throws(
+    () => calcularCotizacion({ items: [{ nombre: 'Hack Squat', cantidad: 1, precio: '' }] }),
+    /Completa el precio unitario de «Hack Squat»/
+  );
+
+  // A2, A4, A5, A6, A7, A8, A9 en formCotizacion con DOM aislado
+  const prevDoc = globalThis.document;
+  const crearNodo = (tag) => {
+    const listeners = new Map();
+    const clases = new Set();
+    const nodo = {
+      tagName: tag.toUpperCase(),
+      get className() { return [...clases].join(' '); },
+      set className(v) { clases.clear(); for (const c of String(v || '').split(/\s+/).filter(Boolean)) clases.add(c); },
+      name: '', type: '', value: '', hidden: false, disabled: false, open: false, noValidate: false,
+      textContent: '', dataset: {}, children: [], parentNode: null,
+      classList: { add: c => clases.add(c), remove: c => clases.delete(c), contains: c => clases.has(c) },
+      setAttribute(k, v) { this[k] = v; },
+      removeAttribute(k) { delete this[k]; },
+      append(...xs) { for (const x of xs) { if (x && typeof x === 'object') x.parentNode = this; this.children.push(x); } },
+      replaceChildren(...xs) { this.children = []; this.append(...xs); },
+      addEventListener(ev, fn) { const arr = listeners.get(ev) || []; arr.push(fn); listeners.set(ev, arr); },
+      dispatch(ev, extra = {}) {
+        const e = { target: this, preventDefault() {}, ...extra };
+        for (const fn of listeners.get(ev) || []) fn(e);
+        if (ev === 'input' && this.oninput) this.oninput(e);
+        if (ev === 'change' && this.onchange) this.onchange(e);
+        if (this.parentNode && ev !== 'focus') this.parentNode.dispatchBubble?.(ev, e);
+      },
+      dispatchBubble(ev, e) {
+        for (const fn of listeners.get(ev) || []) fn(e);
+        this.parentNode?.dispatchBubble?.(ev, e);
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (sel === 'dialog' && cur.tagName === 'DIALOG') return cur;
+          if (sel === 'details' && cur.tagName === 'DETAILS') return cur;
+          if (sel === 'label' && cur.tagName === 'LABEL') return cur;
+          if (sel.startsWith('.') && cur.classList.contains(sel.slice(1))) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = n => {
+          if (!n || typeof n !== 'object' || !n.tagName) return;
+          const matchClass = sel.startsWith('.') && n.classList.contains(sel.slice(1));
+          const matchName = sel.startsWith('[name="') && n.name === sel.slice(7, -2);
+          const matchTag = !sel.startsWith('.') && !sel.startsWith('[') && sel.split(',').map(s => s.trim().toUpperCase()).includes(n.tagName);
+          if (matchClass || matchName || matchTag) out.push(n);
+          for (const c of n.children || []) walk(c);
+        };
+        walk(this);
+        return out;
+      },
+      showModal() {}, close() {}, remove() {}, focus() {}, scrollIntoView() {}, click() { return this.onclick?.(); }
+    };
+    return nodo;
+  };
+
+  try {
+    globalThis.document = { createElement: crearNodo, createTextNode: t => ({ textContent: t }) };
+    const vista = Object.create(AdminView.prototype);
+    vista.panel = crearNodo('div');
+    vista.productos = [
+      { id: 10, nombre: 'Linear Leg Press', marca: 'Hammer Strength', area: 'Piernas', modelo: 'Plate Loaded', precio: 27000, existencias: 2, estado: 'disponible', publicado: true },
+      { id: 11, nombre: 'Iso-Lateral Row', marca: 'Hammer Strength', area: 'Espalda', modelo: 'Plate Loaded', precio: 25000, oferta: true, precio_oferta: 21000, existencias: 1, estado: 'disponible', publicado: true }
+    ];
+    vista.comercial = {
+      clientes: [{ id: 1, nombre: 'Ana Morales', empresa: 'Power Gym', telefono: '55112233', correo: 'ana@power.gt' }],
+      solicitudes: [], seguimientos: [], cotizaciones: [], ventas: [], pagos: []
+    };
+    vista.notificar = () => {};
+
+    // Abrir borrador con fecha vencida para verificar A5 + A2 + A4 + A6 + A8 + A9
+    vista.formCotizacion(null, { id: 50, cliente_id: 1, vence_en: '2020-01-01', notas: '', items: [{ producto_id: 10, nombre: 'Linear Leg Press', cantidad: 1, precio: 27000 }], ajustes: {} });
+    const dialogo = vista.panel.children[0];
+    const form = dialogo.querySelector('form');
+    assert.equal(form.noValidate, true); // A2
+
+    // A6: prioridad (En oferta id 11 primero) + búsqueda por sinónimo/músculo ('prensa') + indicador en lista
+    const busqMaq = dialogo.querySelector('[name="buscar_maq_cot"]');
+    const itemsCatIni = dialogo.querySelectorAll('.catalogo-selector-item');
+    assert.equal(itemsCatIni[0].querySelector('.nombre-registro').textContent, 'Iso-Lateral Row');
+    assert.ok(itemsCatIni[1].querySelector('button').textContent.includes('en lista: 1'));
+
+    busqMaq.value = 'piernas hammer';
+    busqMaq.dispatch('input');
+    const itemsFilt = dialogo.querySelectorAll('.catalogo-selector-item');
+    assert.equal(itemsFilt.length, 1);
+    assert.equal(itemsFilt[0].querySelector('.nombre-registro').textContent, 'Linear Leg Press');
+
+    // A4: en GTQ, tipo_cambio está deshabilitado; al cambiar a USD se habilita y muestra equivalente en partida
+    const monedaDoc = dialogo.querySelector('[name="moneda"]');
+    const tasa = dialogo.querySelector('[name="tipo_cambio"]');
+    assert.equal(tasa.disabled, true);
+    monedaDoc.value = 'USD';
+    monedaDoc.dispatch('change');
+    assert.equal(tasa.disabled, false);
+    tasa.value = '7.70';
+    tasa.dispatch('input');
+    const netoPartida = dialogo.querySelector('.partida-pie').children[0].textContent;
+    assert.ok(netoPartida.includes('USD'));
+
+    // A5: vigencia vencida muestra aviso y botón Renovar +15 días
+    const btnRenovar = dialogo.querySelectorAll('button').find(b => b.textContent === 'Renovar +15 días');
+    assert.ok(btnRenovar);
+    btnRenovar.click();
+    assert.ok(dialogo.querySelector('[name="vence_en"]').value >= '2026-01-01');
+
+    // A9: descuento general vuelto a 'ninguno' reinicia valor a '0' y actualiza badge Bloque 4
+    const genTipo = dialogo.querySelector('[name="general_tipo"]');
+    const genVal = dialogo.querySelector('[name="general_valor"]');
+    const badgeGen = dialogo.querySelector('.paso-badge-opc');
+    genTipo.value = 'porcentaje';
+    genTipo.dispatch('change');
+    genVal.value = '10';
+    genVal.dispatch('input');
+    assert.ok(badgeGen.textContent.includes('Descuento general activo'));
+    genTipo.value = 'ninguno';
+    genTipo.dispatch('change');
+    assert.equal(genVal.value, '0');
+    assert.ok(badgeGen.textContent.includes('sin ajustes'));
+
+    // A8: existen enlace de apertura PDF en nueva pestaña y barra móvil compacta con total
+    assert.ok(dialogo.querySelector('.boton-enlace-previa'));
+    assert.ok(dialogo.querySelector('.cotizacion-barra-movil').querySelector('strong').textContent.includes('USD'));
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });

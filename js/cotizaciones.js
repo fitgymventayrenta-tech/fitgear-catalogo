@@ -57,10 +57,16 @@ export function calcularCotizacion(d) {
   }
 
   let subtotal = 0n, individual = 0n;
-  const partidas = d.items.map(i => {
-    if (!/^\d{1,3}$/.test(String(i.cantidad)) || Number(i.cantidad) < 1) throw new Error('Cantidad inválida.');
+  const partidas = d.items.map((i, idx) => {
+    const etiquetaEq = String(i.nombre || '').trim() || `Equipo #${idx + 1}`;
+    if (!/^\d{1,3}$/.test(String(i.cantidad)) || Number(i.cantidad) < 1) {
+      throw new Error(`Indica una cantidad válida (1 a 999) para «${etiquetaEq}».`);
+    }
+    if (i.precio === '' || i.precio == null) {
+      throw new Error(`Completa el precio unitario de «${etiquetaEq}».`);
+    }
     const bruto = decimal(i.precio) * BigInt(i.cantidad);
-    if (bruto <= 0n) throw new Error('Completa los precios unitarios.');
+    if (bruto <= 0n) throw new Error(`El precio unitario de «${etiquetaEq}» debe ser mayor a cero.`);
     const rebaja = calcularDescuento(i.descuento, bruto);
     subtotal += bruto;
     individual += rebaja;
@@ -368,6 +374,14 @@ export function crearPDF(c, logo, previa = false, extras = {}) {
 
   const d = c.cliente_datos;
   const direccion = d.direccion || d.ubicacion_original || extras?.direccion || '';
+  let nitCliente = String(d.nit || '').trim();
+  let notasLimpias = String(c.notas || '');
+  const matchNitNota = notasLimpias.match(/^\s*NIT:\s*([^\n]+)\n?/i);
+  if (matchNitNota) {
+    if (!nitCliente) nitCliente = matchNitNota[1].trim();
+    notasLimpias = notasLimpias.slice(matchNitNota[0].length).replace(/^\n+/, '');
+  }
+  if (/^c\/?f$/i.test(nitCliente)) nitCliente = 'CF';
   const leftW = 294, rightW = 234, gapCards = 12;
   const leftX = MX, rightX = MX + leftW + gapCards;
 
@@ -386,7 +400,7 @@ export function crearPDF(c, logo, previa = false, extras = {}) {
   const lineasCliente = prepararBloque([
     { et: '', val: d.nombre, bold: true },
     { et: 'Empresa / gimnasio', val: d.empresa },
-    { et: 'NIT', val: d.nit },
+    { et: 'NIT', val: nitCliente },
     { et: 'Teléfono', val: d.telefono || 'Sin registrar' },
     { et: 'Correo', val: d.correo || 'Sin registrar' },
     { et: 'Dirección', val: direccion }
@@ -439,35 +453,21 @@ export function crearPDF(c, logo, previa = false, extras = {}) {
     for (const l of envolverAncho(ficha.nombre || 'Nombre sin registrar', maxWTexto, 9.5, true)) {
       lineasItem.push({ texto: l, tam: 9.5, bold: true, color: C_INK, leading: 13 });
     }
-    for (const [etiqueta, valor] of ficha.campos) {
-      const prefijo = `${etiqueta}: `;
+    if (ficha.valores.marca) {
+      const prefijo = 'Marca: ';
       const prefijoW = anchoTexto(prefijo, 8.2, true) + 2;
-      const textoVal = valor || 'Sin registrar';
-      const colorVal = valor ? C_INK : C_MUTED;
-      if (prefijoW < maxWTexto - 45) {
-        const primera = envolverAncho(textoVal, maxWTexto - prefijoW, 8.2, false);
-        lineasItem.push({
-          etiqueta: prefijo,
-          etiquetaW: prefijoW,
-          texto: primera[0] || textoVal,
-          tam: 8.2,
-          bold: false,
-          color: colorVal,
-          leading: 11.4
-        });
-        for (const extra of primera.slice(1)) {
-          lineasItem.push({ texto: extra, tam: 8.2, bold: false, color: colorVal, leading: 11.2 });
-        }
-      } else {
-        for (const l of envolverAncho(`${prefijo}${textoVal}`, maxWTexto, 8.2, false)) {
-          lineasItem.push({ texto: l, tam: 8.2, bold: false, color: colorVal, leading: 11.4 });
-        }
-      }
-    }
-    if (ficha.descripcion) {
-      for (const l of envolverAncho(ficha.descripcion, maxWTexto, 8, false)) {
-        if (!l) continue;
-        lineasItem.push({ texto: l, tam: 8, bold: false, color: C_MUTED, leading: 11 });
+      const primera = envolverAncho(ficha.valores.marca, maxWTexto - prefijoW, 8.2, false);
+      lineasItem.push({
+        etiqueta: prefijo,
+        etiquetaW: prefijoW,
+        texto: primera[0] || ficha.valores.marca,
+        tam: 8.2,
+        bold: false,
+        color: C_INK,
+        leading: 11.4
+      });
+      for (const extra of primera.slice(1)) {
+        lineasItem.push({ texto: extra, tam: 8.2, bold: false, color: C_INK, leading: 11.2 });
       }
     }
     if (divisa === 'USD') {
@@ -690,7 +690,7 @@ export function crearPDF(c, logo, previa = false, extras = {}) {
   linea(MX, y + 17, RIGHT_X, y + 17, C_BORDER, 0.65);
   y += 27;
 
-  const textoNotas = c.notas?.trim() || 'Condiciones comerciales y vigencia pendientes de confirmación por FitGear.';
+  const textoNotas = notasLimpias.trim() || 'Condiciones comerciales y vigencia pendientes de confirmación por FitGear.';
   for (const lineaNota of envolverAncho(textoNotas, CONTENT_W - 4, 8.8, false)) {
     if (!lineaNota) { y += 5; continue; }
     asegurar(13);
