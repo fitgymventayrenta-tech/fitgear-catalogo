@@ -1,7 +1,7 @@
 // Controlador administrativo y arranque de la aplicación ADMIN.
 
-import { AdminModel } from './model.js?v=44';
-import { AdminView } from './view.js?v=48';
+import { AdminModel } from './model.js?v=49';
+import { AdminView } from './view.js?v=49';
 
 const LISTAS_COMERCIALES = ['lista-clientes', 'lista-seguimientos', 'lista-cotizaciones', 'lista-ventas', 'lista-solicitudes'];
 
@@ -296,7 +296,7 @@ export class AdminController {
   }
 
   async descargarPDF(id) {
-    const pdf = await import(new URL('../js/cotizaciones.js?v=48', import.meta.url));
+    const pdf = await import(new URL('../js/cotizaciones.js?v=49', import.meta.url));
     const c = await this.modelo.obtenerCotizacion(id);
     if (!c) throw new Error('No se encontró la cotización.');
     pdf.validarDocumento(c);
@@ -313,7 +313,7 @@ export class AdminController {
   }
 
   async emitirReciboPDF({ ventaId, tipo = 'acumulativo', pagoId = null }) {
-    const pdf = await import(new URL('../js/cotizaciones.js?v=48', import.meta.url));
+    const pdf = await import(new URL('../js/cotizaciones.js?v=49', import.meta.url));
     // Refrescar estado real desde BD antes de generar para evitar folios o saldos desactualizados por concurrencia
     await this.recargarTablasComerciales(['ventas', 'pagos', 'venta_recibos', 'venta_modificaciones']);
     const com = this.vista.comercial || {};
@@ -362,7 +362,7 @@ export class AdminController {
   }
 
   async descargarReciboHistorico(id, folio = 'recibo') {
-    const pdf = await import(new URL('../js/cotizaciones.js?v=48', import.meta.url));
+    const pdf = await import(new URL('../js/cotizaciones.js?v=49', import.meta.url));
     const reg = await this.modelo.obtenerReciboPdf(id);
     if (!reg?.pdf_base64) throw new Error('No se encontró el archivo PDF del recibo seleccionado.');
     pdf.descargarBase64Pdf(reg.folio || folio, reg.pdf_base64);

@@ -1,4 +1,4 @@
-// Interfaz administrativa Dark Studio Executive:
+// Interfaz administrativa Light Studio Executive:
 // Dashboard accionable, inventario con tabla/tarjetas y acciones rápidas, CRM en drawer y cotizaciones split-screen.
 
 import {
@@ -28,7 +28,7 @@ import {
   resumenFinancieroVenta,
   telefonoNormalizado,
   textoBusquedaProducto
-} from '../js/comercial.js?v=48';
+} from '../js/comercial.js?v=49';
 import {
   calcularCotizacion,
   cargarExtrasPDF,
@@ -38,7 +38,7 @@ import {
   fichaMaquinaCotizacion,
   formatoImporte,
   validarDocumento
-} from '../js/cotizaciones.js?v=48';
+} from '../js/cotizaciones.js?v=49';
 
 const SECCIONES = ['dashboard', 'catalogo', 'solicitudes', 'cotizaciones', 'clientes', 'ventas'];
 const ESTADOS_COTIZACION = {

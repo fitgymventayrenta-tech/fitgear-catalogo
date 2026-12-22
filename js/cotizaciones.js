@@ -1,7 +1,7 @@
 // Motor de cálculos decimales BigInt (GTQ/USD, descuentos, cargos) y generador de PDF carta sin dependencias externas.
 
-import { contactoConfig } from './supabase.js?v=44';
-import { fichaMaquina, moneda, numeroCotizacion, numeroReciboVenta, numeroALetras, resumenFinancieroVenta } from './comercial.js?v=48';
+import { contactoConfig } from './supabase.js?v=49';
+import { fichaMaquina, moneda, numeroCotizacion, numeroReciboVenta, numeroALetras, resumenFinancieroVenta } from './comercial.js?v=49';
 
 export { numeroCotizacion, fichaMaquina as fichaMaquinaCotizacion };
 

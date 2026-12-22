@@ -1,7 +1,7 @@
 // Modelo administrativo: sesión, autenticación, inventario, Storage y operaciones CRM.
 
-import { crearClienteSupabase, supabaseConfig } from '../js/supabase.js?v=39';
-import { validarPreciosProducto } from '../js/comercial.js?v=48';
+import { crearClienteSupabase, supabaseConfig } from '../js/supabase.js?v=49';
+import { validarPreciosProducto } from '../js/comercial.js?v=49';
 
 const ACCIONES_PERMITIDAS = new Set([
   'previsualizar_cotizacion', 'archivar_cotizacion_pdf', 'registrar_solicitud_interna',
