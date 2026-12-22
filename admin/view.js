@@ -65,7 +65,6 @@ export class AdminView {
     this.titulo = document.querySelector('#titulo-formulario');
     this.salir = document.querySelector('#cerrar-sesion');
     this.guardar = document.querySelector('#guardar-producto');
-    this.modoInventario = 'tabla';
     this.chipInventario = '';
     this.chipAtencion = '';
     this.chipSolicitudes = '';
@@ -691,52 +690,7 @@ export class AdminView {
       );
     };
 
-    if (this.modoInventario === 'tarjetas') {
-      const grid = this.elemento('div', 'grid-inventario-cards');
-      for (const p of filtrados) {
-        const card = this.elemento('article', 'card-equipo-admin');
-        const fotoWrap = this.elemento('div', 'card-equipo-foto');
-        const src = p.imagen_url || (Array.isArray(p.imagenes) ? p.imagenes[0] : '');
-        if (src) {
-          const img = this.elemento('img'); img.src = src; img.alt = p.nombre; img.loading = 'lazy';
-          img.onerror = () => img.remove();
-          fotoWrap.append(img);
-        } else {
-          fotoWrap.append(this.elemento('span', 'ayuda', 'Sin foto'));
-        }
-        const cuerpo = this.elemento('div', 'card-equipo-cuerpo');
-        const badges = this.elemento('div', 'card-equipo-badges');
-        agregarBadgesEstado(badges, p);
-        badges.append(crearTogglePub(p));
-
-        const pr = preciosProducto(p);
-        const preciosBox = this.elemento('div', 'celda-precios');
-        preciosBox.append(this.elemento('span', 'precio-vigente tabular', pr.vigente == null ? 'Precio a consultar' : moneda(pr.vigente)));
-        if (pr.oferta !== null && pr.normal !== null) preciosBox.append(this.elemento('span', 'precio-tachado tabular', moneda(pr.normal)));
-
-        const pie = this.elemento('div', 'card-equipo-pie');
-        const acc = this.elemento('div', 'acciones');
-        acc.append(
-          this.boton('Editar', () => this.cbEditarProducto(p), 'secundario btn-compacto'),
-          this.boton('Eliminar', () => this.cbEliminarProducto(p), 'peligro btn-compacto')
-        );
-        pie.append(crearControlStock(p), acc);
-        const fCard = fichaMaquinaCotizacion(p, p);
-        cuerpo.append(
-          badges,
-          this.elemento('strong', 'nombre-registro', p.nombre),
-          this.elemento('p', 'marca-registro', [fCard.valores.marca, fCard.valores.serie, fCard.valores.grupo_muscular || p.categoria].filter(Boolean).join(' · ')),
-          preciosBox,
-          pie
-        );
-        card.append(fotoWrap, cuerpo);
-        grid.append(card);
-      }
-      this.lista.append(grid);
-      return;
-    }
-
-    // Vista Tabla (predeterminada en escritorio; tarjetas táctiles automáticas en móvil)
+    // Vista Tabla (predeterminada en escritorio; adaptación táctil automática en móvil)
     const wrap = this.elemento('div', 'tabla-wrap');
     const tabla = this.elemento('table', 'tabla-admin tabla-responsiva');
     const thead = this.elemento('thead'), trHead = this.elemento('tr');
@@ -810,8 +764,6 @@ export class AdminView {
     const modo = this.vistaCatalogo || 'inventario', previa = modo !== 'inventario';
     document.querySelector('#inventario-productos').hidden = previa;
     document.querySelector('#catalogo-vista-cliente').hidden = !previa;
-    const selectorModo = document.querySelector('#selector-modo-inventario');
-    if (selectorModo) selectorModo.hidden = previa;
     for (const b of document.querySelectorAll('[data-vista-catalogo]')) {
       if (b.dataset.vistaCatalogo === modo) b.setAttribute('aria-current', 'page');
       else b.removeAttribute('aria-current');
@@ -915,13 +867,6 @@ export class AdminView {
     // Vistas, filtros y orden de inventario
     for (const b of document.querySelectorAll('[data-vista-catalogo]')) {
       b.onclick = () => { this.vistaCatalogo = b.dataset.vistaCatalogo; this.actualizarVistaCatalogo(); };
-    }
-    for (const b of document.querySelectorAll('[data-modo-lista]')) {
-      b.onclick = () => {
-        this.modoInventario = b.dataset.modoLista;
-        for (const x of document.querySelectorAll('[data-modo-lista]')) x.setAttribute('aria-pressed', String(x === b));
-        this.renderInventario();
-      };
     }
     for (const b of document.querySelectorAll('[data-chip-inv]')) {
       b.onclick = () => {
