@@ -1,16 +1,42 @@
 // Controlador administrativo y arranque de la aplicación ADMIN.
 
 import { AdminModel } from './model.js?v=44';
-import { AdminView } from './view.js?v=46';
+import { AdminView } from './view.js?v=48';
 
 const LISTAS_COMERCIALES = ['lista-clientes', 'lista-seguimientos', 'lista-cotizaciones', 'lista-ventas', 'lista-solicitudes'];
 
+// Etapa 4 (CRIT-04) activa: public.confirmar_venta(5 args) aplicada y verificada en Supabase.
+export const CONFIRMACION_VENTA_ATOMICA_ACTIVA = true;
+
+export function construirPayloadConfirmarVenta(datos, { atomico = CONFIRMACION_VENTA_ATOMICA_ACTIVA } = {}) {
+  const anticipoNum = Number(datos?.anticipo || 0);
+  if (!Number.isFinite(anticipoNum) || anticipoNum < 0) {
+    throw new Error('Anticipo inválido.');
+  }
+  const anticipoRedondeado = Math.round(anticipoNum * 100) / 100;
+  if (!atomico) {
+    const usarAbonoDetallado = anticipoRedondeado > 0 && Boolean(datos?.medio);
+    return {
+      p_cotizacion: datos.cotizacion,
+      p_anticipo: usarAbonoDetallado ? 0 : anticipoRedondeado
+    };
+  }
+  return {
+    p_cotizacion: datos.cotizacion,
+    p_anticipo: anticipoRedondeado,
+    p_medio: anticipoRedondeado > 0 ? String(datos?.medio || 'Anticipo').trim() || 'Anticipo' : 'Anticipo',
+    p_referencia: anticipoRedondeado > 0 ? String(datos?.referencia || '').trim() : '',
+    p_clave: datos?.clave || crypto.randomUUID()
+  };
+}
+
 export class AdminController {
-  constructor(modelo, vista) {
+  constructor(modelo, vista, opciones = {}) {
     this.modelo = modelo;
     this.vista = vista;
     this.productos = [];
     this.guardando = false;
+    this.confirmacionAtomica = Boolean(opciones.confirmacionAtomica ?? CONFIRMACION_VENTA_ATOMICA_ACTIVA);
   }
 
   iniciar() {
@@ -270,7 +296,7 @@ export class AdminController {
   }
 
   async descargarPDF(id) {
-    const pdf = await import(new URL('../js/cotizaciones.js?v=47', import.meta.url));
+    const pdf = await import(new URL('../js/cotizaciones.js?v=48', import.meta.url));
     const c = await this.modelo.obtenerCotizacion(id);
     if (!c) throw new Error('No se encontró la cotización.');
     pdf.validarDocumento(c);
@@ -287,7 +313,7 @@ export class AdminController {
   }
 
   async emitirReciboPDF({ ventaId, tipo = 'acumulativo', pagoId = null }) {
-    const pdf = await import(new URL('../js/cotizaciones.js?v=47', import.meta.url));
+    const pdf = await import(new URL('../js/cotizaciones.js?v=48', import.meta.url));
     // Refrescar estado real desde BD antes de generar para evitar folios o saldos desactualizados por concurrencia
     await this.recargarTablasComerciales(['ventas', 'pagos', 'venta_recibos', 'venta_modificaciones']);
     const com = this.vista.comercial || {};
@@ -310,10 +336,11 @@ export class AdminController {
       cliente: cli ? { nombre: cli.nombre, empresa: cli.empresa, telefono: cli.telefono, correo: cli.correo, direccion: cli.ubicacion_original } : undefined,
       cotizacionFolio: cot ? (cot.numero ? `FG-${cot.numero.toUpperCase()}` : `FG-${cot.id}`) : undefined
     };
-    const blob = pdf.crearReciboPDF(venta, pagos, logo, opciones);
+    const estadoRecibo = pdf.prepararEstadoRecibo(venta, pagos, opciones);
+    const blob = pdf.crearReciboPDF(venta, pagos, logo, { ...opciones, folio: estadoRecibo.folio });
     const pdfBase64 = await pdf.blobBase64(blob);
 
-    let folioFinal = `${venta.numero_recibo || `REC-${venta.id}`}-${tipo === 'individual' ? `P${pagoId}` : `v${versionPrevista}`}`;
+    let folioFinal = estadoRecibo.folio;
     try {
       const archivado = await this.modelo.accionComercial('archivar_recibo_pdf', {
         p_datos: {
@@ -322,7 +349,7 @@ export class AdminController {
           tipo,
           version_esperada: versionPrevista,
           pdf_base64: pdfBase64,
-          snapshot: { total: venta.total, items: venta.items, pagos_count: pagos.filter(p => p.estado !== 'anulado').length }
+          snapshot: estadoRecibo.snapshot
         }
       });
       if (archivado?.folio) folioFinal = archivado.folio;
@@ -335,7 +362,7 @@ export class AdminController {
   }
 
   async descargarReciboHistorico(id, folio = 'recibo') {
-    const pdf = await import(new URL('../js/cotizaciones.js?v=47', import.meta.url));
+    const pdf = await import(new URL('../js/cotizaciones.js?v=48', import.meta.url));
     const reg = await this.modelo.obtenerReciboPdf(id);
     if (!reg?.pdf_base64) throw new Error('No se encontró el archivo PDF del recibo seleccionado.');
     pdf.descargarBase64Pdf(reg.folio || folio, reg.pdf_base64);
@@ -393,14 +420,12 @@ export class AdminController {
       }
       case 'estado-cotizacion': await this.modelo.accionComercial('cambiar_cotizacion', { p_id: datos.id, p_estado: datos.estado }); tablasRecargar = ['cotizaciones', 'cotizacion_eventos']; break;
       case 'pedido': {
-        const anticipoNum = Number(datos.anticipo || 0);
-        const usarAbonoDetallado = anticipoNum > 0 && Boolean(datos.medio);
-        const vid = await this.modelo.accionComercial('confirmar_venta', {
-          p_cotizacion: datos.cotizacion,
-          p_anticipo: usarAbonoDetallado ? 0 : anticipoNum
-        });
+        const anticipoNum = Math.round(Number(datos.anticipo || 0) * 100) / 100;
+        const payload = construirPayloadConfirmarVenta(datos, { atomico: this.confirmacionAtomica });
+        const vid = await this.modelo.accionComercial('confirmar_venta', payload);
         resultado = vid;
         tablasRecargar = ['ventas', 'pagos', 'venta_recibos', 'cotizaciones', 'cotizacion_eventos', 'solicitudes'];
+        const usarAbonoDetallado = !this.confirmacionAtomica && anticipoNum > 0 && Boolean(datos.medio);
         if (usarAbonoDetallado) {
           try {
             await this.modelo.accionComercial('registrar_abono', {

@@ -3,15 +3,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { AdminModel } from '../admin/model.js';
-import { AdminController } from '../admin/controller.js';
+import { AdminController, CONFIRMACION_VENTA_ATOMICA_ACTIVA, construirPayloadConfirmarVenta } from '../admin/controller.js';
 import { AdminView } from '../admin/view.js';
 import { CatalogoView, ProductoModel } from '../js/catalogo.js';
 import {
   estadoAtencion,
+  filtrarClientesSelector,
   formatoTotalesMoneda,
   indexarPorCliente,
   metricasComerciales,
   numeroALetras,
+  precioCatalogoEnMoneda,
   precioProducto,
   preciosProducto,
   prioridadCatalogo,
@@ -29,6 +31,7 @@ import {
   estadoCotizacion,
   fichaMaquinaCotizacion,
   numeroCotizacion,
+  prepararEstadoRecibo,
   validarDocumento
 } from '../js/cotizaciones.js';
 
@@ -510,7 +513,7 @@ test('regresión CRIT-02, ALTO-03 y MED-03: KPIs segregan GTQ/USD, limpieza de c
 });
 
 test('estabilización admin: pedido con método/referencia sin doble pago, venta-directa/ampliación sin recargas triples y folio REC', async () => {
-  // 1. pedido con anticipo + método + referencia: pasa p_anticipo=0 a confirmar_venta y registra 1 solo abono idempotente
+  // 1. pedido con anticipo + método + referencia: 1 sola RPC atómica confirmar_venta sin doble pago
   const llamadasPedido = [];
   const modeloPed = {
     token: 't-ped',
@@ -519,7 +522,6 @@ test('estabilización admin: pedido con método/referencia sin doble pago, venta
     accionComercial: async (nombre, params) => {
       llamadasPedido.push([nombre, params]);
       if (nombre === 'confirmar_venta') return 91;
-      if (nombre === 'registrar_abono') return 301;
       return null;
     }
   };
@@ -529,13 +531,14 @@ test('estabilización admin: pedido con método/referencia sin doble pago, venta
     cotizacion: 12, anticipo: 5000, medio: 'Transferencia bancaria', referencia: 'AUT-7788', clave: '11111111-1111-4111-8111-111111111111'
   });
   assert.equal(vid, 91);
-  assert.equal(llamadasPedido.length, 2);
-  assert.deepEqual(llamadasPedido[0], ['confirmar_venta', { p_cotizacion: 12, p_anticipo: 0 }]);
-  assert.equal(llamadasPedido[1][0], 'registrar_abono');
-  assert.equal(llamadasPedido[1][1].p_datos.venta_id, 91);
-  assert.equal(llamadasPedido[1][1].p_datos.monto, '5000.00');
-  assert.equal(llamadasPedido[1][1].p_datos.medio, 'Transferencia bancaria');
-  assert.equal(llamadasPedido[1][1].p_datos.referencia, 'AUT-7788');
+  assert.equal(llamadasPedido.length, 1);
+  assert.deepEqual(llamadasPedido[0], ['confirmar_venta', {
+    p_cotizacion: 12,
+    p_anticipo: 5000,
+    p_medio: 'Transferencia bancaria',
+    p_referencia: 'AUT-7788',
+    p_clave: '11111111-1111-4111-8111-111111111111'
+  }]);
 
   // 2. venta-directa y agregar-items-venta con emitirRecibo=true: 1 sola escritura, 0 recargas triples y conserva notificación del recibo
   for (const [accion, rpcEsperado, payload] of [
@@ -992,4 +995,359 @@ test('auditoría cotizador A1-A9: NIT en tarjeta PDF, precio vacío claro, USD g
   } finally {
     globalThis.document = prevDoc;
   }
+});
+
+// --- Etapa 3: ALTO-01, CRIT-03, ALTO-02, ALTO-06 y preparación CRIT-04 ---
+test('ALTO-01: numeroCotizacion devuelve VISTA PREVIA sin id/numero y crearPDF no muestra FG-undefined', async () => {
+  assert.equal(numeroCotizacion({ vista_previa: true }), 'VISTA PREVIA');
+  assert.equal(numeroCotizacion({}), 'VISTA PREVIA');
+  assert.equal(numeroCotizacion({ id: 42 }), 'FG-42');
+  assert.equal(numeroCotizacion({ numero: 'abc-123', id: 42 }), 'FG-ABC-123');
+
+  const previa = {
+    vista_previa: true,
+    estado: 'en_revision',
+    motivo: 'compra',
+    creado_en: '2026-12-18T12:00:00Z',
+    cliente_datos: { nombre: 'Cliente Prueba', telefono: '55112233', correo: 'c@fitgear.test' },
+    items: [{ producto_id: 1, nombre: 'Linear Leg Press', cantidad: 1, precio: 27000 }],
+    finanzas: calcularCotizacion({ moneda: 'GTQ', tipo_cambio: '0', items: [{ nombre: 'Linear Leg Press', cantidad: 1, precio: '27000' }] }),
+    total: 27000,
+    notas: 'Condiciones de prueba'
+  };
+  const jpg1px = { width: 1, height: 1, bytes: new Uint8Array([255, 216, 255, 217]) };
+  const blob = crearPDF(previa, jpg1px, true, { marcas: { '1': 'Hammer Strength' } });
+  const pdfTxt = Buffer.from(await blob.arrayBuffer()).toString('latin1');
+  assert.ok(pdfTxt.includes('VISTA PREVIA'));
+  assert.equal(pdfTxt.includes('FG-undefined'), false);
+});
+
+test('CRIT-03: precioCatalogoEnMoneda convierte GTQ a USD con exactitud y nunca copia GTQ como USD sin tipo de cambio', () => {
+  assert.equal(precioCatalogoEnMoneda(27000, 'GTQ'), '27000.00');
+  assert.equal(precioCatalogoEnMoneda(27000, 'USD', '7.70'), '3506.49');
+  assert.equal(precioCatalogoEnMoneda(19000, 'USD', '7.75'), '2451.61');
+  assert.equal(precioCatalogoEnMoneda(27000, 'USD', ''), '');
+  assert.equal(precioCatalogoEnMoneda(27000, 'USD', null), '');
+  assert.equal(precioCatalogoEnMoneda(27000, 'USD', '0'), '');
+  assert.equal(precioCatalogoEnMoneda(27000, 'USD', '-7.70'), '');
+  assert.equal(precioCatalogoEnMoneda(null, 'GTQ'), '');
+  assert.equal(precioCatalogoEnMoneda(null, 'USD', '7.70'), '');
+});
+
+test('ALTO-02: filtrarClientesSelector filtra multipalabra, ordena y no retiene clientes previos no coincidentes', () => {
+  const lista = [
+    { id: 3, nombre: 'Willy de la cruz', empresa: '', telefono: '35659518', correo: '' },
+    { id: 1, nombre: 'Ana Morales', empresa: 'Power Gym', telefono: '55112233', correo: 'ana@power.gt' },
+    { id: 2, nombre: 'Carlos Pérez', empresa: 'Titan Fitness', telefono: '44556677', correo: 'carlos@titan.gt' }
+  ];
+  const todos = filtrarClientesSelector(lista, '');
+  assert.deepEqual(todos.filtrados.map(c => c.id), [1, 2, 3]);
+
+  const busq = filtrarClientesSelector(lista, 'titan carlos');
+  assert.deepEqual(busq.filtrados.map(c => c.id), [2]);
+  assert.equal(busq.filtrados.some(c => c.id === 3), false);
+
+  const sinMatch = filtrarClientesSelector(lista, 'inexistente');
+  assert.equal(sinMatch.filtrados.length, 0);
+});
+
+test('CRIT-03 + ALTO-02 + ALTO-06: formVentaDirecta y formAgregarMaquinariaVenta convierten USD, validan y evitan duplicados', async () => {
+  const prevDoc = globalThis.document;
+  const crearNodo = tag => {
+    const listeners = {};
+    const clases = new Set();
+    const nodo = {
+      tagName: String(tag).toUpperCase(),
+      children: [],
+      childNodes: [],
+      dataset: {},
+      style: {},
+      attributes: {},
+      value: '',
+      checked: false,
+      disabled: false,
+      hidden: false,
+      open: false,
+      noValidate: false,
+      parentNode: null,
+      classList: {
+        add(...cs) { cs.forEach(c => c && clases.add(c)); },
+        remove(...cs) { cs.forEach(c => clases.delete(c)); },
+        toggle(c, f) { if (f === undefined) { clases.has(c) ? clases.delete(c) : clases.add(c); } else if (f) clases.add(c); else clases.delete(c); },
+        contains(c) { return clases.has(c); }
+      },
+      get className() { return [...clases].join(' '); },
+      set className(v) { clases.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach(c => clases.add(c)); },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k] ?? null; },
+      append(...hijos) {
+        for (const h of hijos) {
+          if (h && typeof h === 'object') {
+            h.parentNode = this;
+            this.childNodes.push(h);
+            if (h.tagName) this.children.push(h);
+          }
+        }
+      },
+      prepend(...hijos) {
+        for (const h of [...hijos].reverse()) {
+          if (h && typeof h === 'object') {
+            h.parentNode = this;
+            this.childNodes.unshift(h);
+            if (h.tagName) this.children.unshift(h);
+          }
+        }
+      },
+      replaceChildren(...hijos) { this.children = []; this.childNodes = []; this.append(...hijos); },
+      addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+      dispatch(ev, extra = {}) {
+        const evt = { preventDefault() {}, target: this, ...extra };
+        if (ev === 'input' && this.oninput) this.oninput(evt);
+        if (ev === 'change' && this.onchange) this.onchange(evt);
+        if (ev === 'submit' && this.onsubmit) this.onsubmit(evt);
+        for (const fn of listeners[ev] || []) fn(evt);
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (sel === 'label' && cur.tagName === 'LABEL') return cur;
+          if (sel === 'details' && cur.tagName === 'DETAILS') return cur;
+          if (sel.startsWith('.') && cur.classList.contains(sel.slice(1))) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = n => {
+          if (!n || typeof n !== 'object' || !n.tagName) return;
+          const matchClass = sel.startsWith('.') && n.classList.contains(sel.slice(1));
+          const matchName = sel.startsWith('[name="') && n.name === sel.slice(7, -2);
+          const matchTag = !sel.startsWith('.') && !sel.startsWith('[') && sel.split(',').map(s => s.trim().toUpperCase()).includes(n.tagName);
+          if (matchClass || matchName || matchTag) out.push(n);
+          for (const c of n.children || []) walk(c);
+        };
+        walk(this);
+        return out;
+      },
+      showModal() {}, close() {}, remove() {}, focus() {}, scrollIntoView() {}, click() { return this.onclick?.(); }
+    };
+    return nodo;
+  };
+
+  try {
+    globalThis.document = { createElement: crearNodo, createTextNode: t => ({ nodeType: 3, textContent: t }) };
+    const vista = Object.create(AdminView.prototype);
+    vista.panel = crearNodo('div');
+    vista.productos = [
+      { id: 10, nombre: 'Linear Leg Press', marca: 'Hammer Strength', precio: 27000, existencias: 2, estado: 'disponible', publicado: true },
+      { id: 11, nombre: 'Iso-Lateral Row', marca: 'Hammer Strength', precio: 25000, oferta: true, precio_oferta: 21000, existencias: 1, estado: 'disponible', publicado: true }
+    ];
+    vista.comercial = {
+      clientes: [
+        { id: 1, nombre: 'Ana Morales', empresa: 'Power Gym', telefono: '55112233', correo: '' },
+        { id: 2, nombre: 'Willy de la cruz', empresa: 'Titan', telefono: '35659518', correo: '' }
+      ],
+      solicitudes: [], seguimientos: [], cotizaciones: [], ventas: [], pagos: []
+    };
+    vista.notificar = () => {};
+    let enviadoVenta = null;
+    vista.onComercial = async (accion, datos) => { enviadoVenta = { accion, datos }; return 99; };
+
+    // 1. Venta directa: ALTO-02 sin cliente pegajoso + CRIT-03 USD con conversión exacta + ALTO-06 noValidate
+    vista.formVentaDirecta();
+    const dlg = vista.panel.children[0];
+    const form = dlg.querySelector('form');
+    assert.equal(form.noValidate, true);
+
+    const selCli = dlg.querySelector('[name="cliente_id"]');
+    const busqCli = dlg.querySelector('[name="buscar_cliente_venta"]');
+    assert.equal(selCli.value, ''); // placeholder inicial sin auto-seleccionar cliente erróneo
+    busqCli.value = 'willy';
+    busqCli.dispatch('input');
+    assert.equal(selCli.value, '2');
+    assert.equal(selCli.children.length, 1);
+
+    // Cambiar a USD sin tipo de cambio y agregar producto del catálogo: NO copia 21000 GTQ como USD
+    const divisa = dlg.querySelector('[name="moneda"]');
+    const tc = dlg.querySelector('[name="tipo_cambio"]');
+    assert.equal(tc.disabled, true);
+    divisa.value = 'USD';
+    divisa.dispatch('change');
+    assert.equal(tc.disabled, false);
+
+    // Prioridad catálogo: Iso-Lateral Row (En oferta, Q 21,000) aparece primero
+    const btnAddPrimero = dlg.querySelectorAll('.catalogo-selector-item')[0].querySelector('button');
+    btnAddPrimero.click();
+    assert.equal(dlg.querySelector('[name="p_0"]').value, ''); // vacío hasta indicar tipo de cambio
+
+    // Al ingresar tipo de cambio 7.70 convierte automáticamente Q 21,000 -> USD 2727.27
+    tc.value = '7.70';
+    tc.dispatch('input');
+    assert.equal(dlg.querySelector('[name="p_0"]').value, '2727.27');
+
+    // Campos de equipo personalizado deshabilitados mientras details esté cerrado
+    assert.equal(dlg.querySelector('[name="pers_nom"]').disabled, true);
+
+    // Validación de stock y anticipo superior al total bloquea envío con mensaje claro
+    const inCant0 = dlg.querySelector('[name="c_0"]');
+    inCant0.value = '5';
+    inCant0.dispatch('input');
+    await form.onsubmit({ preventDefault() {} });
+    assert.equal(enviadoVenta, null);
+    assert.ok(dlg.querySelector('.aviso-dialogo').textContent.includes('disponibles en stock: 1'));
+    inCant0.value = '1';
+    inCant0.dispatch('input');
+
+    const inAnt = dlg.querySelector('[name="anticipo"]');
+    inAnt.value = '9999';
+    inAnt.dispatch('input');
+    await form.onsubmit({ preventDefault() {} });
+    assert.equal(enviadoVenta, null);
+    assert.ok(dlg.querySelector('.aviso-dialogo').textContent.includes('superar el total'));
+    inAnt.value = '500';
+    inAnt.dispatch('input');
+
+    // Enviar formulario válido y comprobar estabilidad de clave idempotente en reintento idéntico
+    const claves = [];
+    vista.onComercial = async (accion, datos) => {
+      enviadoVenta = { accion, datos };
+      claves.push(datos.clave);
+      if (claves.length === 1) throw new Error('Error de red simulado');
+      return 99;
+    };
+    await form.onsubmit({ preventDefault() {} });
+    await form.onsubmit({ preventDefault() {} });
+    assert.equal(claves.length, 2);
+    assert.equal(claves[0], claves[1]); // misma clave UUID ante reintento idéntico (evita duplicados)
+    assert.equal(enviadoVenta.accion, 'venta-directa');
+    assert.equal(enviadoVenta.datos.cliente_id, 2);
+    assert.equal(enviadoVenta.datos.moneda, 'USD');
+    assert.equal(enviadoVenta.datos.tipo_cambio, '7.70');
+    assert.equal(enviadoVenta.datos.anticipo, '500.00');
+    assert.equal(enviadoVenta.datos.items[0].precio, '2727.27');
+
+    // 2. Ampliación de compra en USD: convierte catálogo con tipo_cambio de la venta
+    vista.panel.replaceChildren();
+    enviadoVenta = null;
+    vista.onComercial = async (accion, datos) => { enviadoVenta = { accion, datos }; return 100; };
+    const ventaUsd = { id: 5, moneda: 'USD', tipo_cambio: 7.7, total: 3000, items: [] };
+    const resUsd = { folio: 'REC-2026-0005', moneda: 'USD', total: 3000, abonado: 1000, saldo: 2000 };
+    vista.formAgregarMaquinariaVenta(ventaUsd, resUsd);
+    const dlgAmp = vista.panel.children[0];
+    assert.equal(dlgAmp.querySelector('form').noValidate, true);
+    dlgAmp.querySelectorAll('.catalogo-selector-item')[0].querySelector('button').click();
+    assert.equal(dlgAmp.querySelector('[name="ap_0"]').value, '2727.27');
+    await dlgAmp.querySelector('form').onsubmit({ preventDefault() {} });
+    assert.equal(enviadoVenta.accion, 'agregar-items-venta');
+    assert.equal(enviadoVenta.datos.items[0].precio, '2727.27');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('CRIT-04 Etapa 4 activa: confirmación de venta usa 1 sola RPC atómica por defecto y conserva modo legado de respaldo', async () => {
+  assert.equal(CONFIRMACION_VENTA_ATOMICA_ACTIVA, true);
+
+  // Validación del constructor de payload
+  assert.throws(() => construirPayloadConfirmarVenta({ cotizacion: 7, anticipo: -10 }), /Anticipo inválido/);
+  const legacy = construirPayloadConfirmarVenta({ cotizacion: 7, anticipo: 2500, medio: 'Transferencia bancaria', referencia: 'BOL-1', clave: '11111111-1111-4111-8111-111111111111' }, { atomico: false });
+  assert.deepEqual(legacy, { p_cotizacion: 7, p_anticipo: 0 });
+
+  const atomico = construirPayloadConfirmarVenta({ cotizacion: 7, anticipo: 2500, medio: 'Transferencia bancaria', referencia: 'BOL-1', clave: '11111111-1111-4111-8111-111111111111' });
+  assert.deepEqual(atomico, {
+    p_cotizacion: 7,
+    p_anticipo: 2500,
+    p_medio: 'Transferencia bancaria',
+    p_referencia: 'BOL-1',
+    p_clave: '11111111-1111-4111-8111-111111111111'
+  });
+
+  // Controlador en modo por defecto (Etapa 4 activa): 1 sola RPC atómica sin registrar_abono separado
+  const llamadasDefault = [];
+  const modeloMock = {
+    token: 'tok',
+    accionComercial: async (fn, args) => { llamadasDefault.push({ fn, args }); return 89; },
+    obtenerTablaComercial: async () => [],
+    obtenerProductos: async () => []
+  };
+  const vistaMock = { comercial: {}, mostrarComercial() {}, notificar() {}, mostrarProductos() {} };
+  const ctrlDefault = new AdminController(modeloMock, vistaMock);
+  ctrlDefault.notificarCambioCatalogo = () => {};
+  ctrlDefault.cargarProductos = async () => {};
+  await ctrlDefault.accionComercial('pedido', { cotizacion: 7, anticipo: 1000, medio: 'Efectivo', referencia: 'R-1', clave: '33333333-3333-4333-8333-333333333333' });
+  assert.deepEqual(llamadasDefault.map(x => x.fn), ['confirmar_venta']);
+  assert.deepEqual(llamadasDefault[0].args, {
+    p_cotizacion: 7,
+    p_anticipo: 1000,
+    p_medio: 'Efectivo',
+    p_referencia: 'R-1',
+    p_clave: '33333333-3333-4333-8333-333333333333'
+  });
+
+  // Modo legado explícito (respaldo ante reversión): confirmar_venta(2 args) + registrar_abono
+  const llamadasLegado = [];
+  const modeloLegado = { ...modeloMock, accionComercial: async (fn, args) => { llamadasLegado.push({ fn, args }); return 88; } };
+  const ctrlLegado = new AdminController(modeloLegado, vistaMock, { confirmacionAtomica: false });
+  ctrlLegado.notificarCambioCatalogo = () => {};
+  ctrlLegado.cargarProductos = async () => {};
+  await ctrlLegado.accionComercial('pedido', { cotizacion: 7, anticipo: 1000, medio: 'Efectivo', referencia: 'R-1', clave: '22222222-2222-4222-8222-222222222222' });
+  assert.deepEqual(llamadasLegado.map(x => x.fn), ['confirmar_venta', 'registrar_abono']);
+  assert.deepEqual(llamadasLegado[0].args, { p_cotizacion: 7, p_anticipo: 0 });
+});
+
+test('Etapa 4 snapshot y folios: prepararEstadoRecibo alinea PDF, folio permanente numero_abono y snapshot en acumulativo e individual', async () => {
+  const jpg1px = { width: 1, height: 1, bytes: new Uint8Array([255, 216, 255, 217]) };
+  const venta = {
+    id: 12,
+    numero_recibo: 'REC-2026-0012',
+    fecha_compra: '2026-12-18',
+    total: 20000,
+    moneda: 'GTQ',
+    items: [{ producto_id: 1, nombre: 'Linear Leg Press', marca: 'Hammer Strength', cantidad: 1, precio: 20000 }]
+  };
+  const pagos = [
+    { id: 101, venta_id: 12, numero_abono: 1, fecha: '2026-12-10T12:00:00Z', monto: 5000, medio: 'Transferencia', estado: 'anulado' },
+    { id: 102, venta_id: 12, numero_abono: 2, fecha: '2026-12-01T12:00:00Z', monto: 6000, medio: 'Depósito', estado: 'valido' },
+    { id: 103, venta_id: 12, numero_abono: 100, fecha: '2026-12-15T12:00:00Z', monto: 4000, medio: 'Efectivo', estado: 'valido' }
+  ];
+
+  // Individual sobre pago #2 (tras anular pago #1 y retrodatar fecha): usa numero_abono=2 -> -P02
+  const estInd = prepararEstadoRecibo(venta, pagos, { tipo: 'individual', pagoId: 102, version: 1 });
+  assert.equal(estInd.folio, 'REC-2026-0012-P02');
+  assert.deepEqual(estInd.snapshot, {
+    total: 20000,
+    moneda: 'GTQ',
+    abonos_anteriores: 0,
+    monto_abono: 6000,
+    total_acumulado: 6000,
+    saldo_pendiente: 14000,
+    pagos_count: 2,
+    pagos_anulados_count: 1,
+    ultimo_pago_id: 103,
+    folio_previsto: 'REC-2026-0012-P02',
+    items: venta.items
+  });
+
+  // Individual sobre pago #100 (sin truncar a 2 dígitos) y revisión 2 -> -P100-r2
+  const est100 = prepararEstadoRecibo(venta, pagos, { tipo: 'individual', pagoId: 103, version: 2 });
+  assert.equal(est100.folio, 'REC-2026-0012-P100-r2');
+  assert.equal(est100.snapshot.abonos_anteriores, 6000);
+  assert.equal(est100.snapshot.monto_abono, 4000);
+  assert.equal(est100.snapshot.total_acumulado, 10000);
+  assert.equal(est100.snapshot.saldo_pendiente, 10000);
+
+  // Acumulativo v3
+  const estAcum = prepararEstadoRecibo(venta, pagos, { tipo: 'acumulativo', version: 3 });
+  assert.equal(estAcum.folio, 'REC-2026-0012-v3');
+  assert.equal(estAcum.snapshot.abonos_anteriores, 6000);
+  assert.equal(estAcum.snapshot.monto_abono, 4000);
+  assert.equal(estAcum.snapshot.total_acumulado, 10000);
+  assert.equal(estAcum.snapshot.saldo_pendiente, 10000);
+
+  // El PDF impreso lleva exactamente el mismo folio permanente (-P02)
+  const pdfInd = Buffer.from(await crearReciboPDF(venta, pagos, jpg1px, { tipo: 'individual', pagoId: 102, version: 1 }).arrayBuffer()).toString('latin1');
+  assert.ok(pdfInd.includes('REC-2026-0012-P02'));
+  assert.equal(pdfInd.includes('REC-2026-0012-P01'), false);
 });

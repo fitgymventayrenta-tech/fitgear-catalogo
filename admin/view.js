@@ -11,6 +11,7 @@ import {
   disponibilidadProducto,
   estadoAtencion,
   fecha,
+  filtrarClientesSelector,
   formatoTotalesMoneda,
   indexarPorCliente,
   metricasComerciales,
@@ -18,6 +19,7 @@ import {
   normalizarBusqueda,
   numeroCotizacion,
   numeroReciboVenta,
+  precioCatalogoEnMoneda,
   precioProducto,
   preciosProducto,
   prioridadCatalogo,
@@ -26,7 +28,7 @@ import {
   resumenFinancieroVenta,
   telefonoNormalizado,
   textoBusquedaProducto
-} from '../js/comercial.js?v=45';
+} from '../js/comercial.js?v=48';
 import {
   calcularCotizacion,
   cargarExtrasPDF,
@@ -36,7 +38,7 @@ import {
   fichaMaquinaCotizacion,
   formatoImporte,
   validarDocumento
-} from '../js/cotizaciones.js?v=47';
+} from '../js/cotizaciones.js?v=48';
 
 const SECCIONES = ['dashboard', 'catalogo', 'solicitudes', 'cotizaciones', 'clientes', 'ventas'];
 const ESTADOS_COTIZACION = {
@@ -2679,10 +2681,12 @@ export class AdminView {
   }
 
   formPedido(cotizacion) {
-    const clave = crypto.randomUUID();
+    let clave = crypto.randomUUID();
+    let ultimaHuella = null;
     const totalPedido = Number(cotizacion.total || 0);
     const totalCent = Math.round(totalPedido * 100);
-    this.formulario(`Confirmar pedido de cotización #${cotizacion.id}`, caja => {
+    this.formulario(`Confirmar pedido de cotización #${cotizacion.id}`, (caja, form) => {
+      form.noValidate = true;
       caja.append(this.elemento('p', 'ancho-completo ayuda', `Total ${moneda(totalPedido)}. Al confirmar se descuentan las cantidades de las máquinas del inventario. Los equipos personalizados sin producto asociado se registran sin descuento de inventario.`));
       if (cotizacion.finanzas?.moneda === 'USD') {
         caja.append(this.elemento('p', 'ayuda ancho-completo', `Documento aprobado en ${formatoImporte(cotizacion.finanzas.total_documento, 'USD')}. La venta y sus pagos se registran sobre la base GTQ congelada de esta cotización.`));
@@ -2723,16 +2727,25 @@ export class AdminView {
       caja.append(resumenPed);
 
       return () => {
-        const val = Number(anticipo.value || 0);
+        const rawAnt = String(anticipo.value ?? '').trim() || '0';
+        if (!/^\d{1,10}(\.\d{1,2})?$/.test(rawAnt)) {
+          anticipo.focus();
+          throw new Error('Ingresa un anticipo válido con hasta dos decimales.');
+        }
+        const val = Number(rawAnt);
         const antCent = Math.round(val * 100);
         if (!Number.isFinite(val) || antCent < 0 || antCent > totalCent) {
+          anticipo.focus();
           throw new Error(`El anticipo debe estar entre Q 0.00 y ${moneda(totalPedido)}.`);
         }
-        return {
+        const base = {
           cotizacion: cotizacion.id,
           anticipo: antCent / 100,
-          ...(antCent > 0 ? { medio: medio.value, referencia: referencia.value.trim(), clave } : {})
+          ...(antCent > 0 ? { medio: medio.value, referencia: referencia.value.trim() } : {})
         };
+        const huella = JSON.stringify(base);
+        if (ultimaHuella !== huella) { clave = crypto.randomUUID(); ultimaHuella = huella; }
+        return { ...base, clave };
       };
     }, datos => this.onComercial('pedido', datos), { etiqueta: 'CONFIRMACIÓN DE PEDIDO', textoGuardar: 'Confirmar pedido' });
   }
@@ -2851,76 +2864,178 @@ export class AdminView {
   }
 
   formVentaDirecta(clienteInicial = null) {
-    const clave = crypto.randomUUID();
+    let clave = crypto.randomUUID();
+    let ultimaHuella = null;
     const hoyIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Guatemala', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-    const clientes = (this.comercial?.clientes || []).slice().sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    const clientes = (this.comercial?.clientes || []).slice();
     if (!clientes.length) {
       this.notificar('Primero registra al menos un cliente en el directorio de Clientes.', true);
       return;
     }
 
     const partidas = [];
-    this.formulario('Registrar venta directa', caja => {
-      const clienteIdInicial = clienteInicial ? String(clienteInicial.id) : String(clientes[0].id);
+    const esTasaValida = v => /^\d{1,12}(\.\d{1,6})?$/.test(String(v ?? '').trim()) && Number(v) > 0;
+    const esImporteValido = v => /^\d{1,10}(\.\d{1,2})?$/.test(String(v ?? '').trim()) && Number(v) > 0;
+
+    this.formulario('Registrar venta directa', (caja, form) => {
+      form.noValidate = true;
+      form.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && e.target?.tagName === 'INPUT' && !e.target.closest?.('.form-item-personalizado')) {
+          e.preventDefault();
+        }
+      });
+      const enfocarCampo = campo => {
+        if (!campo) return;
+        const det = campo.closest?.('details');
+        if (det) det.open = true;
+        campo.classList?.add('campo-error');
+        campo.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        campo.focus?.();
+        const limpiar = () => campo.classList?.remove('campo-error');
+        campo.addEventListener?.('input', limpiar, { once: true });
+        campo.addEventListener?.('change', limpiar, { once: true });
+      };
+
+      const clienteIdInicial = clienteInicial ? String(clienteInicial.id) : '';
       const buscarCli = this.campo(caja, 'buscar_cliente_venta', 'Buscar cliente registrado', 'search', '');
       buscarCli.placeholder = 'Nombre, gimnasio, teléfono o correo…';
       const selCli = this.campo(caja, 'cliente_id', 'Cliente seleccionado *', 'select', clienteIdInicial, []);
+      const estadoBusquedaCli = this.elemento('p', 'ayuda ancho-completo');
+      estadoBusquedaCli.hidden = true;
+      const resumenCliVenta = this.elemento('p', 'ayuda ancho-completo');
+      caja.append(estadoBusquedaCli, resumenCliVenta);
+
+      const actualizarResumenCli = () => {
+        const c = clientes.find(x => String(x.id) === String(selCli.value));
+        resumenCliVenta.textContent = c
+          ? `Cliente seleccionado: ${c.nombre}${c.empresa ? ` · ${c.empresa}` : ''}${c.telefono ? ` · ${c.telefono}` : ' · Sin teléfono'}${c.correo ? ` · ${c.correo}` : ''}`
+          : 'Selecciona un cliente registrado para vincular la venta y su recibo.';
+      };
+
       const poblarClientesVenta = (seleccionarId = selCli.value || clienteIdInicial) => {
-        const qCli = normalizarBusqueda(buscarCli.value);
-        const filtrados = clientes.filter(c =>
-          !qCli ||
-          String(c.id) === String(seleccionarId) ||
-          normalizarBusqueda([c.nombre, c.empresa, c.telefono, c.correo].join(' ')).includes(qCli)
-        );
+        const textoRaw = buscarCli.value.trim();
+        const { todos, filtrados, palabras } = filtrarClientesSelector(clientes, textoRaw);
         selCli.replaceChildren();
+
+        if (palabras.length) {
+          estadoBusquedaCli.hidden = false;
+          estadoBusquedaCli.textContent = filtrados.length === 0
+            ? `Sin coincidencias para «${textoRaw}».`
+            : filtrados.length === 1
+              ? `1 coincidencia de ${todos.length} clientes.`
+              : `${filtrados.length} coincidencias de ${todos.length} clientes.`;
+        } else {
+          estadoBusquedaCli.hidden = true;
+          estadoBusquedaCli.textContent = '';
+        }
+
         if (!filtrados.length) {
           const vacio = this.elemento('option', '', 'Sin coincidencias para esta búsqueda');
           vacio.value = '';
           selCli.append(vacio);
+          selCli.value = '';
+          actualizarResumenCli();
           return;
         }
+        if (!palabras.length) {
+          const ph = this.elemento('option', '', '— Selecciona un cliente registrado —');
+          ph.value = '';
+          selCli.append(ph);
+        }
         for (const c of filtrados) {
-          const o = this.elemento('option', '', `${c.nombre}${c.empresa ? ` · ${c.empresa}` : ''}${c.telefono ? ` · ${c.telefono}` : ''}`);
+          const o = this.elemento('option', '', `${c.nombre}${c.empresa ? ` · ${c.empresa}` : ''}${c.telefono ? ` · ${c.telefono}` : ' · Sin teléfono'}`);
           o.value = String(c.id);
           selCli.append(o);
         }
-        selCli.value = filtrados.some(c => String(c.id) === String(seleccionarId)) ? String(seleccionarId) : String(filtrados[0].id);
+        if (seleccionarId && filtrados.some(c => String(c.id) === String(seleccionarId))) {
+          selCli.value = String(seleccionarId);
+        } else if (palabras.length) {
+          selCli.value = String(filtrados[0].id);
+        } else {
+          selCli.value = '';
+        }
+        actualizarResumenCli();
       };
       poblarClientesVenta(clienteIdInicial);
       buscarCli.oninput = () => poblarClientesVenta(selCli.value);
+      selCli.addEventListener('change', actualizarResumenCli);
 
       const fechaCompra = this.campo(caja, 'fecha_compra', 'Fecha de compra *', 'date', hoyIso);
       fechaCompra.required = true;
       const nit = this.campo(caja, 'cliente_nit', 'NIT del cliente (opcional)', 'text', '');
       nit.maxLength = 40;
       const divisa = this.campo(caja, 'moneda', 'Moneda *', 'select', 'GTQ', [['GTQ', 'Quetzales (GTQ)'], ['USD', 'Dólares (USD)']]);
-      const tipoCambio = this.campo(caja, 'tipo_cambio', 'Tipo de cambio (si es USD)', 'number', '');
-      Object.assign(tipoCambio, { min: '0.01', step: '0.0001', placeholder: 'Ej. 7.70' });
+      const tipoCambio = this.campo(caja, 'tipo_cambio', 'Tipo de cambio GTQ por USD', 'number', '');
+      Object.assign(tipoCambio, { min: '0.01', step: '0.0001', placeholder: 'Ej. 7.70', disabled: true });
       const fechaAcordada = this.campo(caja, 'fecha_pago_acordada', 'Fecha acordada de pago (opcional)', 'date', '');
+
+      const avisoMoneda = this.elemento('p', 'alerta-comercial ancho-completo');
+      avisoMoneda.hidden = true;
+      caja.append(avisoMoneda);
 
       // Selector rápido de maquinaria del catálogo + concepto personalizado
       const bloqueMaq = this.elemento('div', 'ancho-completo panel-nuevo-cliente');
       bloqueMaq.append(this.elemento('strong', '', 'Maquinaria de la compra'));
       const buscarMaq = this.elemento('input');
-      buscarMaq.type = 'search'; buscarMaq.placeholder = 'Buscar máquina del catálogo por nombre o marca…';
+      buscarMaq.type = 'search'; buscarMaq.placeholder = 'Buscar máquina del catálogo por nombre, marca, músculo o serie…';
       const listaCat = this.elemento('div', 'catalogo-selector-lista');
       const listaSel = this.elemento('div', 'partidas-venta-directa');
       const resumenBox = this.elemento('div', 'resumen-financiero');
       resumenBox.setAttribute('aria-live', 'polite');
 
       let anticipo = null;
-      const totalCentavos = () => partidas.reduce((s, it) => s + Math.round(Number(it.precio || 0) * 100) * Number(it.cantidad || 1), 0);
+      let medioAnt = null;
+      let refAnt = null;
+      let boAnt = null;
+      let bdAnt = null;
+      let pPrePers = null;
+
+      const totalCentavos = () => partidas.reduce((s, it) => {
+        const precioNum = Number(it.precio);
+        const cantNum = Number(it.cantidad);
+        if (!Number.isFinite(precioNum) || precioNum <= 0 || !Number.isFinite(cantNum) || cantNum <= 0) return s;
+        return s + Math.round(precioNum * 100) * Math.trunc(cantNum);
+      }, 0);
+
+      const actualizarEtiquetaCampo = (input, texto) => {
+        const lbl = input?.closest?.('label');
+        const nodoTexto = lbl && [...lbl.childNodes].find(n => n.nodeType === 3 && n.textContent.trim());
+        if (nodoTexto) nodoTexto.textContent = texto;
+      };
+
+      const mostrarAvisoMoneda = texto => {
+        avisoMoneda.textContent = texto || '';
+        avisoMoneda.hidden = !texto;
+      };
+
+      const sincronizarCamposAnticipo = () => {
+        if (!anticipo || !medioAnt) return;
+        const val = Number(anticipo.value || 0);
+        const hayAnt = Number.isFinite(val) && Math.round(val * 100) > 0;
+        for (const el of [medioAnt, refAnt, boAnt, bdAnt]) if (el) el.disabled = !hayAnt;
+      };
 
       const recalcular = () => {
+        sincronizarCamposAnticipo();
         resumenBox.replaceChildren();
         const totCent = totalCentavos();
         const tot = totCent / 100;
-        const valAnt = Number(anticipo?.value || 0);
-        const antCent = Math.round(valAnt * 100);
-        const p1 = this.elemento('p'); p1.append(this.elemento('span', '', `Equipos agregados: ${partidas.length}`), this.elemento('span', 'tabular', `${partidas.reduce((s, i) => s + Number(i.cantidad || 0), 0)} uds.`));
+        const rawAnt = String(anticipo?.value ?? '').trim();
+        const valAnt = rawAnt === '' ? 0 : Number(rawAnt);
+        const antCent = Number.isFinite(valAnt) ? Math.round(valAnt * 100) : NaN;
+        const p1 = this.elemento('p'); p1.append(this.elemento('span', '', `Equipos agregados: ${partidas.length}`), this.elemento('span', 'tabular', `${partidas.reduce((s, i) => s + Math.max(0, Number(i.cantidad || 0)), 0)} uds.`));
         const pTot = this.elemento('p'); pTot.append(this.elemento('span', '', 'Total de compra'), this.elemento('span', 'tabular', moneda(tot, divisa.value)));
         resumenBox.append(p1, pTot);
-        if (antCent < 0) {
+        if (divisa.value === 'USD' && esTasaValida(tipoCambio.value)) {
+          const pTc = this.elemento('p');
+          pTc.append(this.elemento('span', '', 'Tipo de cambio aplicado'), this.elemento('span', 'tabular', `Q ${tipoCambio.value.trim()} / USD`));
+          resumenBox.append(pTc);
+        }
+        const pendientesPrecio = partidas.filter(it => !esImporteValido(it.precio)).length;
+        if (pendientesPrecio > 0) {
+          resumenBox.append(this.elemento('p', 'texto-error', `${pendientesPrecio} equipo(s) sin precio válido en ${divisa.value}.`));
+        }
+        if (!Number.isFinite(antCent) || antCent < 0) {
           resumenBox.append(this.elemento('p', 'texto-error', 'El anticipo no puede ser negativo.'));
           return;
         }
@@ -2950,13 +3065,25 @@ export class AdminView {
         partidas.forEach((it, idx) => {
           const fila = this.elemento('div', 'partida-cotizacion');
           const pNom = this.elemento('p');
-          pNom.append(this.elemento('strong', '', it.nombre), this.elemento('span', 'ayuda', it.marca ? ` · ${it.marca}` : ''));
+          const refGtq = divisa.value === 'USD' && it.precioGtqCatalogo != null
+            ? ` · Ref. catálogo: ${moneda(it.precioGtqCatalogo, 'GTQ')}`
+            : '';
+          pNom.append(
+            this.elemento('strong', '', it.nombre),
+            this.elemento('span', 'ayuda', `${it.marca ? ` · ${it.marca}` : ''}${refGtq}`)
+          );
           const inCant = this.campo(fila, `c_${idx}`, 'Cantidad', 'number', it.cantidad);
           Object.assign(inCant, { min: 1, max: it.stockMax || 999, step: 1 });
-          inCant.oninput = () => { it.cantidad = Math.max(1, Number(inCant.value) || 1); recalcular(); };
+          inCant.oninput = () => { it.cantidad = inCant.value; recalcular(); };
           const inPrecio = this.campo(fila, `p_${idx}`, `Precio unitario (${divisa.value === 'USD' ? 'USD' : 'Q'})`, 'number', it.precio);
-          Object.assign(inPrecio, { min: '0.01', step: '0.01' });
-          inPrecio.oninput = () => { it.precio = Number(inPrecio.value) || 0; recalcular(); };
+          Object.assign(inPrecio, { min: '0.01', step: '0.01', placeholder: divisa.value === 'USD' ? 'Precio en USD' : 'Precio en Q' });
+          inPrecio.oninput = () => {
+            it.precio = inPrecio.value.trim();
+            it.precioEditadoManual = true;
+            recalcular();
+          };
+          it._inCant = inCant;
+          it._inPrecio = inPrecio;
           const btnQ = this.boton('Quitar', () => { partidas.splice(idx, 1); renderPartidas(); }, 'secundario btn-compacto');
           fila.prepend(pNom);
           fila.append(btnQ);
@@ -2967,8 +3094,14 @@ export class AdminView {
 
       const renderCatalogo = () => {
         listaCat.replaceChildren();
-        const q = normalizarBusqueda(buscarMaq.value);
-        const disponiblesTodos = (this.productos || []).filter(p => Number(p.existencias) > 0 && (!q || normalizarBusqueda(`${p.nombre} ${p.marca} ${p.modelo || ''}`).includes(q)));
+        const palabras = normalizarBusqueda(buscarMaq.value).split(' ').filter(Boolean);
+        const disponiblesTodos = (this.productos || [])
+          .filter(p => Number(p.existencias) > 0 && (!palabras.length || (() => {
+            const contenido = textoBusquedaProducto(p);
+            return palabras.every(pal => contenido.includes(pal));
+          })()))
+          .slice()
+          .sort((a, b) => prioridadCatalogo(a) - prioridadCatalogo(b));
         const disponibles = disponiblesTodos.slice(0, 20);
         if (!disponibles.length) {
           listaCat.append(this.elemento('p', 'ayuda', 'No se encontraron máquinas con existencias para esa búsqueda.'));
@@ -2984,8 +3117,25 @@ export class AdminView {
           );
           item.append(info, this.boton('+ Agregar', () => {
             const ya = partidas.find(x => x.producto_id != null && String(x.producto_id) === String(p.id));
-            if (ya) { ya.cantidad = Math.min(Number(p.existencias), Number(ya.cantidad) + 1); }
-            else { partidas.push({ producto_id: p.id, nombre: p.nombre, marca: p.marca, cantidad: 1, precio: pv || 0, stockMax: Number(p.existencias) }); }
+            if (ya) {
+              ya.cantidad = String(Math.min(Number(p.existencias), Math.max(1, Number(ya.cantidad) || 0) + 1));
+            } else {
+              const precioConvertido = precioCatalogoEnMoneda(pv, divisa.value, tipoCambio.value);
+              partidas.push({
+                producto_id: p.id,
+                nombre: p.nombre,
+                marca: p.marca,
+                cantidad: '1',
+                precio: precioConvertido,
+                precioGtqCatalogo: pv != null ? Number(pv) : null,
+                precioEditadoManual: false,
+                stockMax: Number(p.existencias)
+              });
+              if (divisa.value === 'USD' && pv != null && !precioConvertido) {
+                mostrarAvisoMoneda('Indica el tipo de cambio GTQ por USD para convertir automáticamente los precios del catálogo, o escribe el precio en USD manualmente.');
+                enfocarCampo(tipoCambio);
+              }
+            }
             renderPartidas();
           }, 'secundario btn-compacto'));
           listaCat.append(item);
@@ -2994,23 +3144,96 @@ export class AdminView {
           listaCat.append(this.elemento('p', 'ayuda', `Mostrando 20 de ${disponiblesTodos.length} máquinas con existencias · usa el buscador para encontrar otras.`));
         }
       };
+
+      const aplicarCambioMoneda = () => {
+        const esUsd = divisa.value === 'USD';
+        tipoCambio.disabled = !esUsd;
+        actualizarEtiquetaCampo(pPrePers, `Precio unitario (${esUsd ? 'USD' : 'Q'})`);
+        actualizarEtiquetaCampo(anticipo, `Anticipo inicial (${esUsd ? 'USD' : 'Q'}, opcional)`);
+        if (!esUsd) {
+          tipoCambio.value = '';
+          let hayPersonalizados = false;
+          for (const it of partidas) {
+            if (!it.precioEditadoManual && it.precioGtqCatalogo != null) {
+              it.precio = precioCatalogoEnMoneda(it.precioGtqCatalogo, 'GTQ');
+            } else {
+              hayPersonalizados = true;
+            }
+          }
+          mostrarAvisoMoneda(hayPersonalizados ? 'Cambiaste la moneda a GTQ: revisa los precios personalizados y el anticipo antes de confirmar.' : '');
+        } else {
+          const hayTasa = esTasaValida(tipoCambio.value);
+          let hayPersonalizados = false;
+          let faltanPrecios = false;
+          for (const it of partidas) {
+            if (!it.precioEditadoManual && it.precioGtqCatalogo != null) {
+              it.precio = hayTasa ? precioCatalogoEnMoneda(it.precioGtqCatalogo, 'USD', tipoCambio.value) : '';
+              if (!hayTasa) faltanPrecios = true;
+            } else {
+              hayPersonalizados = true;
+            }
+          }
+          if (!hayTasa) {
+            mostrarAvisoMoneda(faltanPrecios
+              ? 'Indica el tipo de cambio GTQ por USD para convertir los precios del catálogo (no se usarán valores en quetzales como dólares).'
+              : 'Indica el tipo de cambio GTQ por USD para registrar la venta en dólares.');
+            enfocarCampo(tipoCambio);
+          } else if (hayPersonalizados) {
+            mostrarAvisoMoneda('Moneda USD activa: verifica que los precios personalizados y el anticipo estén expresados en USD.');
+          } else {
+            mostrarAvisoMoneda('');
+          }
+        }
+        renderPartidas();
+      };
+
       buscarMaq.oninput = renderCatalogo;
-      divisa.onchange = () => { renderPartidas(); };
+      divisa.onchange = aplicarCambioMoneda;
+      tipoCambio.oninput = () => {
+        if (divisa.value !== 'USD') return;
+        const hayTasa = esTasaValida(tipoCambio.value);
+        for (const it of partidas) {
+          if (!it.precioEditadoManual && it.precioGtqCatalogo != null) {
+            it.precio = hayTasa ? precioCatalogoEnMoneda(it.precioGtqCatalogo, 'USD', tipoCambio.value) : '';
+          }
+        }
+        mostrarAvisoMoneda(hayTasa ? '' : 'Indica un tipo de cambio válido GTQ por USD (ej. 7.70).');
+        renderPartidas();
+      };
 
       const detPers = this.elemento('details', 'filtros-adicionales');
       detPers.append(this.elemento('summary', '', '+ Agregar equipo bajo pedido (concepto personalizado)'));
       const boxPers = this.elemento('div', 'form-item-personalizado');
       const pNomPers = this.campo(boxPers, 'pers_nom', 'Nombre de la máquina', 'text', ''); pNomPers.maxLength = 160;
       const pMarPers = this.campo(boxPers, 'pers_mar', 'Marca', 'text', 'Bajo pedido'); pMarPers.maxLength = 100;
-      const pPrePers = this.campo(boxPers, 'pers_pre', `Precio unitario`, 'number', ''); Object.assign(pPrePers, { min: '0.01', step: '0.01' });
+      pPrePers = this.campo(boxPers, 'pers_pre', 'Precio unitario (Q)', 'number', ''); Object.assign(pPrePers, { min: '0.01', step: '0.01' });
+      const inputsPers = [pNomPers, pMarPers, pPrePers];
+      const syncPers = () => { for (const inp of inputsPers) inp.disabled = !detPers.open; };
+      detPers.addEventListener('toggle', syncPers);
+      syncPers();
+
       const btnAddPers = this.boton('Agregar a la compra', () => {
-        const nom = pNomPers.value.trim(), pre = Number(pPrePers.value);
-        if (!nom) { this.notificar('Indica el nombre del equipo personalizado.', true); return; }
-        if (!Number.isFinite(pre) || pre <= 0) { this.notificar('Indica un precio válido mayor a cero.', true); return; }
-        partidas.push({ producto_id: null, nombre: nom, marca: pMarPers.value.trim() || 'Bajo pedido', cantidad: 1, precio: pre });
-        pNomPers.value = ''; pPrePers.value = ''; detPers.open = false;
+        const nom = pNomPers.value.trim();
+        const preRaw = pPrePers.value.trim();
+        if (!nom) { this.notificar('Indica el nombre del equipo personalizado.', true); enfocarCampo(pNomPers); return; }
+        if (!esImporteValido(preRaw)) { this.notificar('Indica un precio válido mayor a cero (hasta dos decimales).', true); enfocarCampo(pPrePers); return; }
+        partidas.push({
+          producto_id: null,
+          nombre: nom,
+          marca: pMarPers.value.trim() || 'Bajo pedido',
+          cantidad: '1',
+          precio: Number(preRaw).toFixed(2),
+          precioGtqCatalogo: null,
+          precioEditadoManual: true
+        });
+        pNomPers.value = ''; pPrePers.value = ''; detPers.open = false; syncPers();
         renderPartidas();
       }, 'secundario btn-compacto');
+      for (const inp of inputsPers) {
+        inp.addEventListener('keydown', e => {
+          if (e.key === 'Enter') { e.preventDefault(); btnAddPers.click(); }
+        });
+      }
       boxPers.append(btnAddPers);
       detPers.append(boxPers);
 
@@ -3019,14 +3242,14 @@ export class AdminView {
       renderCatalogo();
 
       // Anticipo inicial opcional (vinculado en vivo con el resumen financiero)
-      anticipo = this.campo(caja, 'anticipo', 'Anticipo inicial (opcional)', 'number', 0);
+      anticipo = this.campo(caja, 'anticipo', 'Anticipo inicial (Q, opcional)', 'number', 0);
       Object.assign(anticipo, { min: 0, step: '0.01' });
       anticipo.addEventListener('input', recalcular);
-      const medioAnt = this.campo(caja, 'medio_anticipo', 'Método del anticipo', 'select', METODOS_PAGO[0], METODOS_PAGO.map(x => [x, x]));
-      const refAnt = this.campo(caja, 'referencia_anticipo', 'Referencia del anticipo', 'text', '');
+      medioAnt = this.campo(caja, 'medio_anticipo', 'Método del anticipo', 'select', METODOS_PAGO[0], METODOS_PAGO.map(x => [x, x]));
+      refAnt = this.campo(caja, 'referencia_anticipo', 'Referencia del anticipo', 'text', '');
       refAnt.maxLength = 200;
-      const boAnt = this.campo(caja, 'banco_origen', 'Banco origen', 'text', '');
-      const bdAnt = this.campo(caja, 'banco_destino', 'Banco destino (FitGear)', 'text', '');
+      boAnt = this.campo(caja, 'banco_origen', 'Banco origen', 'text', '');
+      bdAnt = this.campo(caja, 'banco_destino', 'Banco destino (FitGear)', 'text', '');
       const cond = this.campo(caja, 'condiciones', 'Condiciones comerciales / acuerdos', 'textarea', '');
       cond.maxLength = 5000; cond.rows = 2; cond.closest('label').classList.add('ancho-completo');
 
@@ -3041,73 +3264,132 @@ export class AdminView {
 
       return () => {
         const cid = Number(selCli.value);
-        if (!cid) throw new Error('Selecciona un cliente válido.');
-        if (!partidas.length) throw new Error('Agrega al menos una máquina a la compra.');
+        if (!cid) { enfocarCampo(selCli); throw new Error('Selecciona un cliente registrado válido.'); }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaCompra.value)) { enfocarCampo(fechaCompra); throw new Error('Indica una fecha de compra válida.'); }
+        if (divisa.value === 'USD' && !esTasaValida(tipoCambio.value)) {
+          enfocarCampo(tipoCambio);
+          throw new Error('Indica un tipo de cambio válido (GTQ por USD) para una venta en USD.');
+        }
+        if (!partidas.length) { enfocarCampo(buscarMaq); throw new Error('Agrega al menos una máquina a la compra.'); }
+        if (partidas.length > 20) throw new Error('Máximo veinte equipos por venta directa.');
         for (const it of partidas) {
-          if (!Number.isFinite(Number(it.precio)) || Number(it.precio) <= 0) throw new Error(`Completa un precio válido para «${it.nombre}».`);
+          const cantRaw = String(it.cantidad ?? '').trim();
+          const cant = Number(cantRaw);
+          const maxCant = it.stockMax || 999;
+          if (!/^\d{1,3}$/.test(cantRaw) || cant < 1 || cant > maxCant) {
+            enfocarCampo(it._inCant);
+            throw new Error(it.stockMax
+              ? `Cantidad inválida para «${it.nombre}» (disponibles en stock: ${it.stockMax}).`
+              : `Indica una cantidad entera entre 1 y 999 para «${it.nombre}».`);
+          }
+          if (!esImporteValido(it.precio)) {
+            enfocarCampo(it._inPrecio);
+            throw new Error(`Completa un precio unitario válido en ${divisa.value} para «${it.nombre}».`);
+          }
         }
         const totCent = totalCentavos();
-        const antVal = Number(anticipo.value || 0);
+        const rawAnt = String(anticipo.value ?? '').trim() || '0';
+        if (!/^\d{1,10}(\.\d{1,2})?$/.test(rawAnt)) {
+          enfocarCampo(anticipo);
+          throw new Error('El anticipo inicial debe ser un importe positivo con hasta dos decimales.');
+        }
+        const antVal = Number(rawAnt);
         const antCent = Math.round(antVal * 100);
         if (!Number.isFinite(antVal) || antCent < 0 || antCent > totCent) {
+          enfocarCampo(anticipo);
           throw new Error('El anticipo inicial no puede ser negativo ni superar el total de compra.');
         }
-        if (divisa.value === 'USD' && (!Number.isFinite(Number(tipoCambio.value)) || Number(tipoCambio.value) <= 0)) {
-          throw new Error('Indica el tipo de cambio para una venta en USD.');
-        }
-        return {
-          clave,
+        const base = {
           cliente_id: cid,
           cliente_nit: nit.value.trim(),
           fecha_compra: fechaCompra.value,
           fecha_pago_acordada: fechaAcordada.value || null,
           moneda: divisa.value,
-          tipo_cambio: divisa.value === 'USD' ? String(tipoCambio.value) : null,
+          tipo_cambio: divisa.value === 'USD' ? tipoCambio.value.trim() : null,
           condiciones: cond.value.trim(),
           anticipo: (antCent / 100).toFixed(2),
-          medio_anticipo: medioAnt.value,
-          referencia_anticipo: refAnt.value.trim(),
-          banco_origen: boAnt.value.trim(),
-          banco_destino: bdAnt.value.trim(),
+          medio_anticipo: antCent > 0 ? medioAnt.value : '',
+          referencia_anticipo: antCent > 0 ? refAnt.value.trim() : '',
+          banco_origen: antCent > 0 ? boAnt.value.trim() : '',
+          banco_destino: antCent > 0 ? bdAnt.value.trim() : '',
           items: partidas.map(it => ({
             producto_id: it.producto_id,
             nombre: it.nombre,
             marca: it.marca,
             cantidad: Number(it.cantidad),
             precio: Number(it.precio).toFixed(2)
-          })),
-          emitirRecibo: chkPdf.checked
+          }))
         };
+        const huella = JSON.stringify(base);
+        if (ultimaHuella !== huella) { clave = crypto.randomUUID(); ultimaHuella = huella; }
+        return { ...base, clave, emitirRecibo: chkPdf.checked };
       };
     }, datos => this.onComercial('venta-directa', datos), { clase: 'drawer-modal ancho-medio', etiqueta: 'VENTA DIRECTA', textoGuardar: 'Confirmar venta directa' });
   }
 
   formAgregarMaquinariaVenta(venta, res) {
-    const clave = crypto.randomUUID();
+    let clave = crypto.randomUUID();
+    let ultimaHuella = null;
     const partidas = [];
+    const tcVenta = venta.tipo_cambio || venta.finanzas?.tipo_cambio || null;
+    const esImporteValido = v => /^\d{1,10}(\.\d{1,2})?$/.test(String(v ?? '').trim()) && Number(v) > 0;
 
-    this.formulario(`Agregar maquinaria · ${res.folio}`, caja => {
+    this.formulario(`Agregar maquinaria · ${res.folio}`, (caja, form) => {
+      form.noValidate = true;
+      form.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && e.target?.tagName === 'INPUT' && !e.target.closest?.('.form-item-personalizado')) {
+          e.preventDefault();
+        }
+      });
+      const enfocarCampo = campo => {
+        if (!campo) return;
+        const det = campo.closest?.('details');
+        if (det) det.open = true;
+        campo.classList?.add('campo-error');
+        campo.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        campo.focus?.();
+        const limpiar = () => campo.classList?.remove('campo-error');
+        campo.addEventListener?.('input', limpiar, { once: true });
+        campo.addEventListener?.('change', limpiar, { once: true });
+      };
+
       caja.append(this.elemento('p', 'ancho-completo ayuda', `Total actual: ${moneda(res.total, res.moneda)} · Abonos conservados: ${moneda(res.abonado, res.moneda)}. Solo se descontará stock de las nuevas máquinas agregadas; los recibos anteriores permanecerán intactos.`));
+      if (res.moneda === 'USD') {
+        caja.append(this.elemento('p', 'alerta-comercial ancho-completo', tcVenta
+          ? `Esta compra está en USD (tipo de cambio Q ${tcVenta} / USD). Al agregar equipos del catálogo, su precio en quetzales se convertirá automáticamente a USD.`
+          : 'Esta compra está en USD sin tipo de cambio guardado. Al agregar equipos del catálogo deberás ingresar el precio en USD manualmente (no se copiarán precios en quetzales).'));
+      }
 
       const motivo = this.campo(caja, 'motivo', 'Motivo o detalle de la ampliación *', 'text', 'Cliente agregó maquinaria adicional a la compra');
       motivo.required = true; motivo.maxLength = 1000;
       motivo.closest('label').classList.add('ancho-completo');
 
       const bloque = this.elemento('div', 'ancho-completo panel-nuevo-cliente');
-      const buscar = this.elemento('input'); buscar.type = 'search'; buscar.placeholder = 'Buscar máquina del catálogo…';
+      const buscar = this.elemento('input'); buscar.type = 'search'; buscar.placeholder = 'Buscar máquina del catálogo por nombre, marca, músculo o serie…';
       const listaCat = this.elemento('div', 'catalogo-selector-lista');
       const listaSel = this.elemento('div', 'partidas-venta-directa');
       const resumenBox = this.elemento('div', 'resumen-financiero');
+      resumenBox.setAttribute('aria-live', 'polite');
 
       const recalcular = () => {
         resumenBox.replaceChildren();
-        const extra = partidas.reduce((s, it) => s + Math.round(Number(it.precio || 0) * 100) * Number(it.cantidad || 1), 0) / 100;
+        const extraCent = partidas.reduce((s, it) => {
+          const p = Number(it.precio);
+          const c = Number(it.cantidad);
+          if (!Number.isFinite(p) || p <= 0 || !Number.isFinite(c) || c <= 0) return s;
+          return s + Math.round(p * 100) * Math.trunc(c);
+        }, 0);
+        const extra = extraCent / 100;
         const nuevoTotal = Math.round((res.total + extra) * 100) / 100;
         const nuevoSaldo = Math.max(0, Math.round((nuevoTotal - res.abonado) * 100) / 100);
-        const p1 = this.elemento('p'); p1.append(this.elemento('span', '', 'Monto agregado'), this.elemento('span', '', `+${moneda(extra, res.moneda)}`));
-        const p2 = this.elemento('p'); p2.append(this.elemento('span', '', 'Nuevo total de compra'), this.elemento('span', '', moneda(nuevoTotal, res.moneda)));
-        const st = this.elemento('strong'); st.append(this.elemento('span', '', 'Nuevo saldo pendiente'), this.elemento('span', '', moneda(nuevoSaldo, res.moneda)));
+        const p1 = this.elemento('p'); p1.append(this.elemento('span', '', 'Monto agregado'), this.elemento('span', 'tabular', `+${moneda(extra, res.moneda)}`));
+        const p2 = this.elemento('p'); p2.append(this.elemento('span', '', 'Nuevo total de compra'), this.elemento('span', 'tabular', moneda(nuevoTotal, res.moneda)));
+        const st = this.elemento('strong'); st.append(this.elemento('span', '', 'Nuevo saldo pendiente'), this.elemento('span', 'tabular', moneda(nuevoSaldo, res.moneda)));
         resumenBox.append(p1, p2, st);
+        const faltan = partidas.filter(it => !esImporteValido(it.precio)).length;
+        if (faltan > 0) {
+          resumenBox.append(this.elemento('p', 'texto-error', `${faltan} equipo(s) sin precio válido en ${res.moneda}.`));
+        }
       };
 
       const renderPartidas = () => {
@@ -3115,13 +3397,22 @@ export class AdminView {
         if (!partidas.length) listaSel.append(this.elemento('p', 'ayuda', 'Selecciona las máquinas adicionales a incorporar.'));
         partidas.forEach((it, idx) => {
           const fila = this.elemento('div', 'partida-cotizacion');
-          const pNom = this.elemento('p'); pNom.append(this.elemento('strong', '', it.nombre), this.elemento('span', 'ayuda', it.marca ? ` · ${it.marca}` : ''));
+          const refGtq = res.moneda === 'USD' && it.precioGtqCatalogo != null
+            ? ` · Ref. catálogo: ${moneda(it.precioGtqCatalogo, 'GTQ')}${tcVenta ? ` (TC Q ${tcVenta}/USD)` : ' · ingresa precio en USD'}`
+            : '';
+          const pNom = this.elemento('p');
+          pNom.append(
+            this.elemento('strong', '', it.nombre),
+            this.elemento('span', 'ayuda', `${it.marca ? ` · ${it.marca}` : ''}${refGtq}`)
+          );
           const inCant = this.campo(fila, `ac_${idx}`, 'Cantidad', 'number', it.cantidad);
           Object.assign(inCant, { min: 1, max: it.stockMax || 999, step: 1 });
-          inCant.oninput = () => { it.cantidad = Math.max(1, Number(inCant.value) || 1); recalcular(); };
+          inCant.oninput = () => { it.cantidad = inCant.value; recalcular(); };
           const inPrecio = this.campo(fila, `ap_${idx}`, `Precio (${res.moneda === 'USD' ? 'USD' : 'Q'})`, 'number', it.precio);
-          Object.assign(inPrecio, { min: '0.01', step: '0.01' });
-          inPrecio.oninput = () => { it.precio = Number(inPrecio.value) || 0; recalcular(); };
+          Object.assign(inPrecio, { min: '0.01', step: '0.01', placeholder: res.moneda === 'USD' ? 'Precio en USD' : 'Precio en Q' });
+          inPrecio.oninput = () => { it.precio = inPrecio.value.trim(); recalcular(); };
+          it._inCant = inCant;
+          it._inPrecio = inPrecio;
           fila.prepend(pNom);
           fila.append(this.boton('Quitar', () => { partidas.splice(idx, 1); renderPartidas(); }, 'secundario btn-compacto'));
           listaSel.append(fila);
@@ -3131,8 +3422,19 @@ export class AdminView {
 
       const renderCatalogo = () => {
         listaCat.replaceChildren();
-        const q = normalizarBusqueda(buscar.value);
-        const disponibles = (this.productos || []).filter(p => Number(p.existencias) > 0 && (!q || normalizarBusqueda(`${p.nombre} ${p.marca}`).includes(q))).slice(0, 18);
+        const palabras = normalizarBusqueda(buscar.value).split(' ').filter(Boolean);
+        const disponiblesTodos = (this.productos || [])
+          .filter(p => Number(p.existencias) > 0 && (!palabras.length || (() => {
+            const contenido = textoBusquedaProducto(p);
+            return palabras.every(pal => contenido.includes(pal));
+          })()))
+          .slice()
+          .sort((a, b) => prioridadCatalogo(a) - prioridadCatalogo(b));
+        const disponibles = disponiblesTodos.slice(0, 18);
+        if (!disponibles.length) {
+          listaCat.append(this.elemento('p', 'ayuda', 'No se encontraron máquinas con existencias para esa búsqueda.'));
+          return;
+        }
         for (const p of disponibles) {
           const item = this.elemento('div', 'catalogo-selector-item');
           const info = this.elemento('div', 'catalogo-selector-info');
@@ -3140,28 +3442,60 @@ export class AdminView {
           info.append(this.elemento('strong', '', p.nombre), this.elemento('span', 'ayuda', `${p.marca} · ${p.existencias} disp. · ${pv != null ? moneda(pv) : 'Precio a definir'}`));
           item.append(info, this.boton('+ Agregar', () => {
             const ya = partidas.find(x => x.producto_id != null && String(x.producto_id) === String(p.id));
-            if (ya) ya.cantidad = Math.min(Number(p.existencias), Number(ya.cantidad) + 1);
-            else partidas.push({ producto_id: p.id, nombre: p.nombre, marca: p.marca, cantidad: 1, precio: pv || 0, stockMax: Number(p.existencias) });
+            if (ya) {
+              ya.cantidad = String(Math.min(Number(p.existencias), Math.max(1, Number(ya.cantidad) || 0) + 1));
+            } else {
+              const precioConvertido = precioCatalogoEnMoneda(pv, res.moneda, tcVenta);
+              partidas.push({
+                producto_id: p.id,
+                nombre: p.nombre,
+                marca: p.marca,
+                cantidad: '1',
+                precio: precioConvertido,
+                precioGtqCatalogo: pv != null ? Number(pv) : null,
+                stockMax: Number(p.existencias)
+              });
+            }
             renderPartidas();
           }, 'secundario btn-compacto'));
           listaCat.append(item);
         }
       };
       buscar.oninput = renderCatalogo;
+
       const detPers = this.elemento('details', 'filtros-adicionales');
       detPers.append(this.elemento('summary', '', '+ Agregar equipo bajo pedido (concepto personalizado)'));
       const boxPers = this.elemento('div', 'form-item-personalizado');
       const pNomPers = this.campo(boxPers, 'apers_nom', 'Nombre del equipo adicional', 'text', ''); pNomPers.maxLength = 160;
       const pMarPers = this.campo(boxPers, 'apers_mar', 'Marca', 'text', 'Bajo pedido'); pMarPers.maxLength = 100;
-      const pPrePers = this.campo(boxPers, 'apers_pre', `Precio unitario (${res.moneda})`, 'number', ''); Object.assign(pPrePers, { min: '0.01', step: '0.01' });
-      boxPers.append(this.boton('Agregar a la ampliación', () => {
-        const nom = pNomPers.value.trim(), pre = Number(pPrePers.value);
-        if (!nom) { this.notificar('Indica el nombre del equipo adicional.', true); return; }
-        if (!Number.isFinite(pre) || pre <= 0) { this.notificar('Indica un precio válido mayor a cero.', true); return; }
-        partidas.push({ producto_id: null, nombre: nom, marca: pMarPers.value.trim() || 'Bajo pedido', cantidad: 1, precio: pre });
-        pNomPers.value = ''; pPrePers.value = ''; detPers.open = false;
+      const pPrePers = this.campo(boxPers, 'apers_pre', `Precio unitario (${res.moneda === 'USD' ? 'USD' : 'Q'})`, 'number', ''); Object.assign(pPrePers, { min: '0.01', step: '0.01' });
+      const inputsPers = [pNomPers, pMarPers, pPrePers];
+      const syncPers = () => { for (const inp of inputsPers) inp.disabled = !detPers.open; };
+      detPers.addEventListener('toggle', syncPers);
+      syncPers();
+
+      const btnAddPers = this.boton('Agregar a la ampliación', () => {
+        const nom = pNomPers.value.trim();
+        const preRaw = pPrePers.value.trim();
+        if (!nom) { this.notificar('Indica el nombre del equipo adicional.', true); enfocarCampo(pNomPers); return; }
+        if (!esImporteValido(preRaw)) { this.notificar('Indica un precio válido mayor a cero (hasta dos decimales).', true); enfocarCampo(pPrePers); return; }
+        partidas.push({
+          producto_id: null,
+          nombre: nom,
+          marca: pMarPers.value.trim() || 'Bajo pedido',
+          cantidad: '1',
+          precio: Number(preRaw).toFixed(2),
+          precioGtqCatalogo: null
+        });
+        pNomPers.value = ''; pPrePers.value = ''; detPers.open = false; syncPers();
         renderPartidas();
-      }, 'secundario btn-compacto'));
+      }, 'secundario btn-compacto');
+      for (const inp of inputsPers) {
+        inp.addEventListener('keydown', e => {
+          if (e.key === 'Enter') { e.preventDefault(); btnAddPers.click(); }
+        });
+      }
+      boxPers.append(btnAddPers);
       detPers.append(boxPers);
 
       bloque.append(buscar, listaCat, detPers, listaSel, resumenBox);
@@ -3175,19 +3509,36 @@ export class AdminView {
       caja.append(lblPdf);
 
       return () => {
-        if (!partidas.length) throw new Error('Agrega al menos un equipo adicional.');
-        if (motivo.value.trim().length < 3) throw new Error('Indica el motivo de la ampliación.');
-        for (const it of partidas) if (!Number.isFinite(Number(it.precio)) || Number(it.precio) <= 0) throw new Error(`Completa el precio de «${it.nombre}».`);
-        return {
+        const mot = motivo.value.trim();
+        if (mot.length < 3 || mot.length > 1000) { enfocarCampo(motivo); throw new Error('Indica el motivo de la ampliación (entre 3 y 1000 caracteres).'); }
+        if (!partidas.length) { enfocarCampo(buscar); throw new Error('Agrega al menos un equipo adicional.'); }
+        if (partidas.length > 20) throw new Error('Máximo veinte equipos adicionales por ampliación.');
+        for (const it of partidas) {
+          const cantRaw = String(it.cantidad ?? '').trim();
+          const cant = Number(cantRaw);
+          const maxCant = it.stockMax || 999;
+          if (!/^\d{1,3}$/.test(cantRaw) || cant < 1 || cant > maxCant) {
+            enfocarCampo(it._inCant);
+            throw new Error(it.stockMax
+              ? `Cantidad inválida para «${it.nombre}» (disponibles en stock: ${it.stockMax}).`
+              : `Indica una cantidad entera entre 1 y 999 para «${it.nombre}».`);
+          }
+          if (!esImporteValido(it.precio)) {
+            enfocarCampo(it._inPrecio);
+            throw new Error(`Completa un precio válido en ${res.moneda} para «${it.nombre}».`);
+          }
+        }
+        const base = {
           venta_id: venta.id,
-          clave,
-          motivo: motivo.value.trim(),
+          motivo: mot,
           items: partidas.map(it => ({
             producto_id: it.producto_id, nombre: it.nombre, marca: it.marca,
             cantidad: Number(it.cantidad), precio: Number(it.precio).toFixed(2)
-          })),
-          emitirRecibo: chkPdf.checked
+          }))
         };
+        const huella = JSON.stringify(base);
+        if (ultimaHuella !== huella) { clave = crypto.randomUUID(); ultimaHuella = huella; }
+        return { ...base, clave, emitirRecibo: chkPdf.checked };
       };
     }, datos => this.onComercial('agregar-items-venta', datos), { clase: 'drawer-modal ancho-medio', etiqueta: 'AMPLIAR COMPRA', textoGuardar: 'Guardar ampliación' });
   }

@@ -1,7 +1,7 @@
 // Motor de cálculos decimales BigInt (GTQ/USD, descuentos, cargos) y generador de PDF carta sin dependencias externas.
 
 import { contactoConfig } from './supabase.js?v=44';
-import { fichaMaquina, moneda, numeroCotizacion, numeroReciboVenta, numeroALetras, resumenFinancieroVenta } from './comercial.js?v=45';
+import { fichaMaquina, moneda, numeroCotizacion, numeroReciboVenta, numeroALetras, resumenFinancieroVenta } from './comercial.js?v=48';
 
 export { numeroCotizacion, fichaMaquina as fichaMaquinaCotizacion };
 
@@ -862,17 +862,18 @@ export function descargarBase64Pdf(nombreArchivo, base64) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-export function crearReciboPDF(venta, pagos = [], logo, opciones = {}) {
+export function prepararEstadoRecibo(venta, pagos = [], opciones = {}) {
   if (!venta || !Array.isArray(venta.items) || !venta.items.length) {
     throw new Error('La compra no tiene maquinaria registrada para emitir recibo.');
   }
   const tipo = opciones.tipo === 'individual' ? 'individual' : 'acumulativo';
   const res = resumenFinancieroVenta(venta, pagos);
   const divisa = res.moneda;
-  const fmt = v => formatoImporte(v, divisa);
   const folioBase = numeroReciboVenta(venta);
+  const version = Math.max(1, Number(opciones.version || 1));
 
   let pagosValidos = res.historial.filter(p => !p.anulado);
+  const pagosAnuladosCount = res.historial.filter(p => p.anulado).length;
   let pagoObjetivo = res.ultimo_pago;
   let abonosAnteriores = res.abonos_anteriores;
   let montoAbono = res.nuevo_abono;
@@ -885,16 +886,59 @@ export function crearReciboPDF(venta, pagos = [], logo, opciones = {}) {
     if (!encontrado) throw new Error('No se encontró el abono válido para emitir el recibo individual.');
     pagoObjetivo = encontrado;
     ordenObjetivo = encontrado.orden;
+    const previos = pagosValidos.filter(p => p.orden < encontrado.orden);
     pagosValidos = pagosValidos.filter(p => p.orden <= encontrado.orden);
-    montoAbono = Math.round(Number(encontrado.monto || 0) * 100) / 100;
-    abonosAnteriores = Math.max(0, Math.round((res.total - encontrado.saldo_anterior) * 100) / 100);
-    totalAcumulado = Math.round((abonosAnteriores + montoAbono) * 100) / 100;
-    saldoPendiente = encontrado.saldo_posterior;
+    const antCent = previos.reduce((s, p) => s + Math.round(Number(p.monto || 0) * 100), 0);
+    const monCent = Math.round(Number(encontrado.monto || 0) * 100);
+    const acumCent = antCent + monCent;
+    const totCent = Math.round(res.total * 100);
+    abonosAnteriores = antCent / 100;
+    montoAbono = monCent / 100;
+    totalAcumulado = acumCent / 100;
+    saldoPendiente = Math.max(0, totCent - acumCent) / 100;
   }
 
+  const numeroAbonoObjetivo = pagoObjetivo?.numero_abono != null
+    ? Number(pagoObjetivo.numero_abono)
+    : Number(ordenObjetivo || 1);
+  const numAbonoTxt = String(numeroAbonoObjetivo);
+  const sufijoPago = numAbonoTxt.length < 2 ? numAbonoTxt.padStart(2, '0') : numAbonoTxt;
+  const sufijoRev = tipo === 'individual' && version > 1 ? `-r${version}` : '';
   const folio = opciones.folio || (tipo === 'individual'
-    ? `${folioBase}-P${String(ordenObjetivo || 1).padStart(2, '0')}`
-    : `${folioBase}-v${opciones.version || 1}`);
+    ? `${folioBase}-P${sufijoPago}${sufijoRev}`
+    : `${folioBase}-v${version}`);
+
+  const snapshot = {
+    total: Number(res.total.toFixed(2)),
+    moneda: divisa,
+    abonos_anteriores: Number(abonosAnteriores.toFixed(2)),
+    monto_abono: Number(montoAbono.toFixed(2)),
+    total_acumulado: Number(totalAcumulado.toFixed(2)),
+    saldo_pendiente: Number(saldoPendiente.toFixed(2)),
+    pagos_count: res.abonos_validos,
+    pagos_anulados_count: pagosAnuladosCount,
+    ultimo_pago_id: res.ultimo_pago?.id ?? null,
+    folio_previsto: folio,
+    items: venta.items
+  };
+
+  return {
+    tipo, res, divisa, folioBase, version, folio,
+    pagosValidos, pagoObjetivo, ordenObjetivo, numeroAbonoObjetivo,
+    abonosAnteriores, montoAbono, totalAcumulado, saldoPendiente,
+    snapshot
+  };
+}
+
+export function crearReciboPDF(venta, pagos = [], logo, opciones = {}) {
+  const estado = prepararEstadoRecibo(venta, pagos, opciones);
+  const {
+    tipo, res, divisa, folioBase, folio,
+    pagosValidos, pagoObjetivo, ordenObjetivo, numeroAbonoObjetivo,
+    abonosAnteriores, montoAbono, totalAcumulado, saldoPendiente
+  } = estado;
+  const fmt = v => formatoImporte(v, divisa);
+  const etiquetaNumObjetivo = tipo === 'individual' ? numeroAbonoObjetivo : ordenObjetivo;
 
   const estadoPagoTexto = res.total > 0 && saldoPendiente === 0
     ? 'Liquidado'
@@ -952,7 +996,7 @@ export function crearReciboPDF(venta, pagos = [], logo, opciones = {}) {
   };
 
   const badgeTxt = tipo === 'individual'
-    ? `RECIBO INDIVIDUAL · ABONO #${ordenObjetivo}`
+    ? `RECIBO INDIVIDUAL · ABONO #${etiquetaNumObjetivo}`
     : estadoPagoTexto === 'Liquidado'
       ? 'COMPRA LIQUIDADA · 100 % PAGADA'
       : estadoPagoTexto === 'Pago parcial'
@@ -1150,8 +1194,9 @@ export function crearReciboPDF(venta, pagos = [], logo, opciones = {}) {
       ? Number(convertirImporteGTQ(String(v), fin.tipo_cambio))
       : Number(v)
   );
-  if (fin && Number(fin.descuento_general_gtq) > 0) {
-    ajustesCompra.push({ et: 'Descuento general aplicado a la compra', val: `-${fmt(convertirAjuste(fin.descuento_general_gtq))}`, color: C_TEAL });
+  const descGenDoc = fin ? (fin.descuento_general_documento ?? fin.descuento_general_gtq) : 0;
+  if (fin && Number(descGenDoc) > 0) {
+    ajustesCompra.push({ et: 'Descuento general aplicado a la compra', val: `-${fmt(convertirAjuste(descGenDoc))}`, color: C_TEAL });
   }
   for (const cg of fin?.cargos || []) {
     ajustesCompra.push({ et: `Cargo adicional: ${cg.descripcion}`, val: fmt(convertirAjuste(cg.importe_gtq)), color: C_INK });
@@ -1231,7 +1276,7 @@ export function crearReciboPDF(venta, pagos = [], logo, opciones = {}) {
       else if (idx % 2 === 1) rect(MX, rowTop, CONTENT_W, rowH, C_ZEBRA);
 
       const yNum = rowMid + 2.8;
-      textoCentro(String(p.orden), P_NUM_CX, yNum, 8.4, true, esActual ? C_TEAL_DARK : C_INK);
+      textoCentro(String(p.numero_abono ?? p.orden), P_NUM_CX, yNum, 8.4, true, esActual ? C_TEAL_DARK : C_INK);
       textoIzq(formatearFechaPdf(p.fecha), P_FEC_X, yNum, 8.2, esActual, C_INK);
       textoDer(fmt(p.monto), P_ABO_RX, yNum, 8.6, true, esActual ? C_TEAL_DARK : C_INK);
       textoDer(fmt(p.saldo_posterior), P_SAL_RX, yNum, 8.5, esActual, C_INK);
@@ -1252,7 +1297,7 @@ export function crearReciboPDF(venta, pagos = [], logo, opciones = {}) {
   const leftSumW = sumX - MX - 14; // 232 pt izquierda
   const montoLetras = montoAbono > 0 ? montoAbono : res.total;
   const tituloLetras = montoAbono > 0
-    ? (tipo === 'individual' ? `ABONO #${ordenObjetivo} EN LETRAS` : 'NUEVO ABONO RECIBIDO EN LETRAS')
+    ? (tipo === 'individual' ? `ABONO #${etiquetaNumObjetivo} EN LETRAS` : 'NUEVO ABONO RECIBIDO EN LETRAS')
     : 'TOTAL DE COMPRA EN LETRAS';
   const lineasLetras = envolverAncho(numeroALetras(montoLetras, divisa), leftSumW - 22, 8.3, true);
   const pctCubierto = res.total > 0 ? Math.min(100, Math.round((totalAcumulado / res.total) * 1000) / 10) : 0;
@@ -1261,7 +1306,7 @@ export function crearReciboPDF(venta, pagos = [], logo, opciones = {}) {
   const filasRes = [
     { et: 'Total de compra', val: fmt(res.total), bold: false, color: C_INK },
     { et: `Abonos anteriores (${Math.max(0, pagosValidos.length - (montoAbono > 0 ? 1 : 0))})`, val: `-${fmt(abonosAnteriores)}`, bold: false, color: C_MUTED },
-    ...(montoAbono > 0 ? [{ et: `Nuevo abono recibido (#${ordenObjetivo})`, val: `-${fmt(montoAbono)}`, bold: true, color: C_TEAL }] : []),
+    ...(montoAbono > 0 ? [{ et: `Nuevo abono recibido (#${etiquetaNumObjetivo})`, val: `-${fmt(montoAbono)}`, bold: true, color: C_TEAL }] : []),
     { sep: true },
     { et: 'Total acumulado de pagos', val: fmt(totalAcumulado), bold: true, color: C_INK }
   ];
@@ -1311,7 +1356,7 @@ export function crearReciboPDF(venta, pagos = [], logo, opciones = {}) {
   // === SECCIÓN 4: OBSERVACIONES, CONDICIONES Y CONTACTO (ATÓMICO) ===
   const bloquesObs = [];
   if (pagoObjetivo?.observaciones?.trim()) {
-    bloquesObs.push(`Observaciones del abono #${ordenObjetivo}: ${pagoObjetivo.observaciones.trim()}`);
+    bloquesObs.push(`Observaciones del abono #${etiquetaNumObjetivo}: ${pagoObjetivo.observaciones.trim()}`);
   }
   if (Array.isArray(opciones.modificaciones) && opciones.modificaciones.length) {
     for (const m of opciones.modificaciones) {

@@ -2,7 +2,11 @@
 
 export const ESTADOS_ATENCION = { pendiente: 'Pendiente', contactado: 'Atendido' };
 export const estadoAtencion = s => (['contactado', 'finalizado'].includes(s.estado) ? 'contactado' : 'pendiente');
-export const numeroCotizacion = c => (c.numero ? `FG-${c.numero.toUpperCase()}` : `FG-${c.id}`);
+export const numeroCotizacion = c => {
+  if (c?.numero) return `FG-${String(c.numero).toUpperCase()}`;
+  if (c?.id != null && c.id !== '') return `FG-${c.id}`;
+  return 'VISTA PREVIA';
+};
 export const numeroReciboVenta = v => v?.numero_recibo || `REC-${String(v?.id ?? '0').padStart(4, '0')}`;
 
 export const ESTADOS_FINANCIEROS_VENTA = {
@@ -437,6 +441,40 @@ export function fichaMaquina(item = {}, producto = null, marcaAlterna = '') {
     campos: campos.map(([campo, etiqueta]) => [etiqueta, valores[campo]]),
     descripcion: partida.texto
   };
+}
+
+function parseDecimalBigInt(valor, dec) {
+  const s = String(valor ?? '').trim();
+  if (!new RegExp(`^\\d{1,12}(\\.\\d{1,${dec}})?$`).test(s)) return null;
+  const [a, b = ''] = s.split('.');
+  return BigInt(a) * 10n ** BigInt(dec) + BigInt(b.padEnd(dec, '0'));
+}
+
+export function precioCatalogoEnMoneda(precioGtq, monedaDestino = 'GTQ', tipoCambio = null) {
+  if (precioGtq === null || precioGtq === undefined || precioGtq === '') return '';
+  const num = Number(precioGtq);
+  if (!Number.isFinite(num) || num <= 0) return '';
+  const gtqStr = num.toFixed(2);
+  if (monedaDestino !== 'USD') return gtqStr;
+  const tasa = parseDecimalBigInt(tipoCambio, 6);
+  if (tasa === null || tasa <= 0n) return '';
+  const centGtq = parseDecimalBigInt(gtqStr, 2);
+  if (centGtq === null || centGtq <= 0n) return '';
+  const centUsd = (centGtq * 1000000n + tasa / 2n) / tasa;
+  return `${(centUsd / 100n).toString()}.${(centUsd % 100n).toString().padStart(2, '0')}`;
+}
+
+export function filtrarClientesSelector(clientes = [], consulta = '') {
+  const ordenados = (clientes || [])
+    .slice()
+    .sort((a, b) => String(a.nombre || '').localeCompare(String(b.nombre || ''), 'es', { sensitivity: 'base' }));
+  const palabras = normalizarBusqueda(consulta).split(' ').filter(Boolean);
+  if (!palabras.length) return { todos: ordenados, filtrados: ordenados, palabras };
+  const filtrados = ordenados.filter(c => {
+    const contenido = normalizarBusqueda([c.nombre, c.empresa, c.telefono, c.whatsapp, c.correo, c.ubicacion_original].join(' '));
+    return palabras.every(pal => contenido.includes(pal));
+  });
+  return { todos: ordenados, filtrados, palabras };
 }
 
 // Utilidades DOM seguras (sin innerHTML)
